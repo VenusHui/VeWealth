@@ -93,6 +93,7 @@ class AsOfCandidateTests(unittest.TestCase):
     def setUp(self):
         self.service = ScreenerService()
         engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
         ScreenerJob.__table__.create(bind=engine)
         self.session_factory = sessionmaker(bind=engine)
         # scan_id 不存在 → _is_cancelled 返回 False；_update_progress 找不到行时静默跳过。
@@ -269,6 +270,7 @@ class LiquidityAndUnifiedRankingTests(unittest.TestCase):
     def setUp(self):
         self.service = ScreenerService()
         engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
         ScreenerJob.__table__.create(bind=engine)
         self.session_factory = sessionmaker(bind=engine)
         patcher = patch.object(screener_module, "SessionLocal", self.session_factory)

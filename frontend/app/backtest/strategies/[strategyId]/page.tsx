@@ -1,17 +1,22 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
+import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { useParams } from 'next/navigation'
 import axios from 'axios'
 import { Breadcrumb, Segmented, Skeleton, Tag } from 'antd'
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import { getAuthHeader, isAuthenticated } from '../../../lib/auth'
 import { getApiBaseUrl } from '../../../lib/api'
 import { formatDrawdownPct, formatPct, marketClassByDrawdown, marketClassByValue } from '../../../lib/marketColors'
 import type { StrategyManagementDetail } from '../../components/types'
 import { AppPage, InfoPill, MetricCard, SurfaceCard } from '../../../components/ui-shell'
+
+const SyntaxHighlighter = dynamic(
+  () => import('react-syntax-highlighter').then((m) => m.Prism),
+  { ssr: false },
+)
 
 const API_BASE_URL = getApiBaseUrl()
 

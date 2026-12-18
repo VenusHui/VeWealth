@@ -14,12 +14,16 @@ from app.models.universe_snapshot import UniverseSnapshot
 from app.services import universe_service
 from app.services.universe_service import get_universe_as_of, capture_snapshot
 
+_OPEN_RESOURCES: list[tuple[object, object]] = []
+
 
 def _make_session():
     engine = create_engine("sqlite://")
     UniverseSnapshot.__table__.create(engine)
     SecurityUniverse.__table__.create(engine)
-    return sessionmaker(bind=engine)()
+    session = sessionmaker(bind=engine)()
+    _OPEN_RESOURCES.append((session, engine))
+    return session
 
 
 def _universe_row(
@@ -46,6 +50,12 @@ def _universe_row(
 
 
 class GetUniverseAsOfTests(unittest.TestCase):
+    def tearDown(self):
+        while _OPEN_RESOURCES:
+            session, engine = _OPEN_RESOURCES.pop()
+            session.close()
+            engine.dispose()
+
     def test_snapshot_used_when_available(self):
         db = _make_session()
         db.add_all(

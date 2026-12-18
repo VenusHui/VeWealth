@@ -30,17 +30,14 @@ from app.services.backtest.job_manager import (
 TIMEOUT = RESTART_RECOVERY_TIMEOUT_MINUTES
 
 
-def _make_session_factory():
-    engine = create_engine("sqlite://")
-    Base.metadata.create_all(engine, tables=[User.__table__, BacktestJob.__table__])
-    return sessionmaker(bind=engine)
-
-
 class BacktestRestartRecoveryTests(unittest.TestCase):
     def setUp(self):
         # 以"当前 UTC 时间"为基准，recover 用 datetime.utcnow() 计算 cutoff
         self.now = datetime.utcnow()
-        self.session_factory = _make_session_factory()
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine, tables=[User.__table__, BacktestJob.__table__])
+        self.session_factory = sessionmaker(bind=engine)
         with self.session_factory() as db:
             db.add(
                 User(

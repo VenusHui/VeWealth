@@ -87,7 +87,7 @@ def _build_csv_response(filename: str, fieldnames: list[str], rows: list[dict]):
 
 
 @router.get("/strategies", response_model=BacktestStrategiesResponse)
-async def get_strategies(
+def get_strategies(
     current_user: User = Depends(get_current_active_user),
 ):
     return BacktestStrategiesResponse(data=backtest_service.list_strategies())
@@ -97,7 +97,7 @@ async def get_strategies(
     "/strategy-management/list",
     response_model=BacktestStrategyManagementListResponse,
 )
-async def get_strategy_management_list(
+def get_strategy_management_list(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     query: str | None = Query(None),
@@ -126,7 +126,7 @@ async def get_strategy_management_list(
     "/strategy-management/{strategy_id}",
     response_model=BacktestStrategyManagementDetailResponse,
 )
-async def get_strategy_management_detail(
+def get_strategy_management_detail(
     strategy_id: str,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
@@ -142,7 +142,7 @@ async def get_strategy_management_detail(
 
 
 @router.get("/universe/stats", response_model=BacktestUniverseStatsResponse)
-async def get_universe_stats(
+def get_universe_stats(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
@@ -151,7 +151,7 @@ async def get_universe_stats(
 
 
 @router.get("/observability", response_model=BacktestObservabilityResponse)
-async def get_backtest_observability(
+def get_backtest_observability(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
@@ -161,7 +161,7 @@ async def get_backtest_observability(
 
 
 @router.post("/run", response_model=BacktestRunResponse)
-async def run_backtest(
+def run_backtest(
     request: BacktestRunRequest,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
@@ -185,7 +185,7 @@ async def run_backtest(
 
 
 @router.get("/runs", response_model=BacktestRunListResponse)
-async def list_runs(
+def list_runs(
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
     current_user: User = Depends(get_current_active_user),
@@ -198,7 +198,7 @@ async def list_runs(
 
 
 @router.get("/runs/{run_id}", response_model=BacktestRunDetailResponse)
-async def get_run(
+def get_run(
     run_id: int,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
@@ -208,7 +208,7 @@ async def get_run(
 
 
 @router.get("/runs/{run_id}/overview", response_model=BacktestRunOverviewResponse)
-async def get_run_overview(
+def get_run_overview(
     run_id: int,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
@@ -224,7 +224,7 @@ async def get_run_overview(
 
 
 @router.get("/runs/{run_id}/trades", response_model=BacktestRunTradesResponse)
-async def get_run_trades(
+def get_run_trades(
     run_id: int,
     limit: int = Query(20, ge=1, le=200),
     offset: int = Query(0, ge=0),
@@ -243,7 +243,7 @@ async def get_run_trades(
 
 
 @router.get("/runs/{run_id}/rounds", response_model=BacktestRunRoundsResponse)
-async def get_run_rounds(
+def get_run_rounds(
     run_id: int,
     limit: int = Query(20, ge=1, le=200),
     offset: int = Query(0, ge=0),
@@ -262,7 +262,7 @@ async def get_run_rounds(
 
 
 @router.get("/runs/{run_id}/snapshots", response_model=BacktestRunSnapshotsResponse)
-async def get_run_snapshots(
+def get_run_snapshots(
     run_id: int,
     limit: int = Query(200, ge=1, le=10000),
     offset: int = Query(0, ge=0),
@@ -281,7 +281,7 @@ async def get_run_snapshots(
 
 
 @router.get("/runs/{run_id}/trades/export")
-async def export_run_trades_csv(
+def export_run_trades_csv(
     run_id: int,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
@@ -322,7 +322,7 @@ async def export_run_trades_csv(
 
 
 @router.get("/runs/{run_id}/rounds/export")
-async def export_run_rounds_csv(
+def export_run_rounds_csv(
     run_id: int,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
@@ -367,7 +367,7 @@ async def export_run_rounds_csv(
 @router.get(
     "/runs/{run_id}/strategy-config", response_model=BacktestRunStrategyConfigResponse
 )
-async def get_run_strategy_config(
+def get_run_strategy_config(
     run_id: int,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
@@ -383,7 +383,7 @@ async def get_run_strategy_config(
 
 
 @router.get("/runs/{run_id}/facts", response_model=BacktestRunFactsResponse)
-async def get_run_facts(
+def get_run_facts(
     run_id: int,
     benchmark_code: str | None = Query(None),
     compare_run_id: int | None = Query(None, ge=1),
@@ -402,7 +402,7 @@ async def get_run_facts(
 
 
 @router.post("/jobs", response_model=BacktestJobCreateResponse)
-async def create_backtest_job(
+def create_backtest_job(
     request: BacktestRunRequest,
     current_user: User = Depends(get_current_active_user),
 ):
@@ -417,7 +417,7 @@ async def create_backtest_job(
 
 
 @router.get("/jobs", response_model=BacktestJobListResponse)
-async def list_backtest_jobs(
+def list_backtest_jobs(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     current_user: User = Depends(get_current_active_user),
@@ -427,7 +427,7 @@ async def list_backtest_jobs(
 
 
 @router.get("/jobs/{job_id}", response_model=BacktestJobDetailResponse)
-async def get_backtest_job(
+def get_backtest_job(
     job_id: str,
     current_user: User = Depends(get_current_active_user),
 ):
@@ -436,7 +436,7 @@ async def get_backtest_job(
 
 
 @router.post("/jobs/{job_id}/cancel", response_model=BacktestJobDetailResponse)
-async def cancel_backtest_job(
+def cancel_backtest_job(
     job_id: str,
     current_user: User = Depends(get_current_active_user),
 ):
@@ -446,7 +446,7 @@ async def cancel_backtest_job(
 
 
 @router.post("/jobs/{job_id}/retry", response_model=BacktestJobDetailResponse)
-async def retry_backtest_job(
+def retry_backtest_job(
     job_id: str,
     current_user: User = Depends(get_current_active_user),
 ):

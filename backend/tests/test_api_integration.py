@@ -39,6 +39,7 @@ def _sqlite_db_override():
         yield db
     finally:
         db.close()
+        engine.dispose()
 
 
 def test_health_returns_200(client):

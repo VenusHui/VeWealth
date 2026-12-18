@@ -105,11 +105,16 @@ export default function HomePage() {
   // Auto-refresh indices every 30s
   useEffect(() => {
     if (!isLoggedIn) return
+    let inFlight = false
     const timer = setInterval(async () => {
+      if (inFlight) return
+      inFlight = true
       try {
         const resp = await axios.get(`${API_BASE_URL}/api/stock/quotes?codes=${INDEX_CODES.join(',')}`)
         if (resp.data?.success) setIndices(resp.data.quotes || {})
-      } catch { /* silent */ }
+      } catch { /* silent */ } finally {
+        inFlight = false
+      }
     }, 30000)
     return () => clearInterval(timer)
   }, [isLoggedIn])

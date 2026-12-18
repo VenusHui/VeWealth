@@ -11,7 +11,7 @@ router = APIRouter(prefix="/screener", tags=["screener"])
 
 
 @router.post("/scan", response_model=ScanResponse, status_code=status.HTTP_201_CREATED)
-async def start_scan(
+def start_scan(
     request: ScanRequest,
     current_user: User = Depends(get_current_active_user),
 ):
@@ -34,7 +34,7 @@ async def start_scan(
 
 
 @router.get("/scans/{scan_id}", response_model=ScanResponse)
-async def get_scan(
+def get_scan(
     scan_id: str,
     current_user: User = Depends(get_current_active_user),
 ):
@@ -51,7 +51,7 @@ async def get_scan(
 
 
 @router.post("/scans/{scan_id}/cancel", response_model=ScanResponse)
-async def cancel_scan(
+def cancel_scan(
     scan_id: str,
     current_user: User = Depends(get_current_active_user),
 ):
@@ -65,7 +65,7 @@ async def cancel_scan(
 
 
 @router.get("/scans", response_model=ScanListResponse)
-async def list_scans(
+def list_scans(
     current_user: User = Depends(get_current_active_user),
 ):
     """获取当前用户的扫描历史列表。"""

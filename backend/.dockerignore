@@ -43,3 +43,8 @@ Dockerfile
 ARCHITECTURE.md
 MIGRATION_GUIDE.md
 
+
+# 环境配置与测试：运行时由 volume 挂载 settings，测试不进生产镜像
+settings/
+tests/
+logs/

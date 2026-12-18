@@ -12,6 +12,10 @@ import json
 # 使用标准logging，因为logger模块依赖config
 logger = logging.getLogger("vewealth.config")
 
+# 仅供开发/测试使用的占位密钥；生产环境（ENV=prod）启动时会拒绝使用这些默认值。
+DEFAULT_SECRET_KEY = "default_secret_key_please_change_in_production"
+DEFAULT_MASTER_KEY = "default_master_key_please_change"
+
 
 def get_env_file() -> str:
     """
@@ -59,8 +63,8 @@ class Settings(BaseSettings):
     DATABASE_MAX_OVERFLOW: int = 20
 
     # JWT配置
-    SECRET_KEY: str = "default_secret_key_please_change_in_production"
-    MASTER_KEY: str = "default_master_key_please_change"
+    SECRET_KEY: str = DEFAULT_SECRET_KEY
+    MASTER_KEY: str = DEFAULT_MASTER_KEY
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440  # 1天
 

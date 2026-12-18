@@ -209,7 +209,43 @@ class StockService:
             return []
 
     def search_stocks(self, keyword: str) -> List[StockSearchResult]:
-        """搜索股票（Eastmoney 主源，security_universe + Tencent 备源）。"""
+        """搜索股票（security_universe 本地维表优先，Eastmoney 实时行情兜底）。"""
+        # 1. 本地维表优先：命中时只需按结果数批量取一次腾讯行情，避免每次搜索
+        #    都拉全市场（东财分页 10+ 页、带页间 sleep，单次 3~5 秒）。
+        try:
+            db: Session = SessionLocal()
+            try:
+                rows = (
+                    db.query(SecurityUniverse.stock_code, SecurityUniverse.stock_name)
+                    .filter(
+                        SecurityUniverse.is_active.is_(True),
+                        (
+                            SecurityUniverse.stock_code.contains(keyword)
+                            | SecurityUniverse.stock_name.contains(keyword)
+                        ),
+                    )
+                    .limit(settings.MAX_SEARCH_RESULTS)
+                    .all()
+                )
+            finally:
+                db.close()
+
+            if rows:
+                codes = [str(r[0]).zfill(6) for r in rows]
+                names = {str(r[0]).zfill(6): str(r[1]) for r in rows}
+                quotes = tencent_quote(codes)
+                return [
+                    StockSearchResult(
+                        code=code,
+                        name=names.get(code, code),
+                        current_price=quotes.get(code, {}).get("price", 0.0),
+                    )
+                    for code in codes
+                ]
+        except Exception as e:
+            logger.warning(f"从 security_universe 搜索失败，回退实时行情源: {e}")
+
+        # 2. 兜底：全市场实时行情（维表为空/未同步，或关键词命中新上市标的）
         try:
             df = self.provider.fetch_realtime_data()
             if df is not None and not df.empty:
@@ -228,47 +264,8 @@ class StockService:
                             ),
                         )
                     )
-                if results:
-                    return results
-        except Exception:
-            pass  # Fall through to DB fallback
-
-        # Fallback: search security_universe table + get prices from Tencent
-        try:
-            db: Session = SessionLocal()
-            try:
-                query = db.query(
-                    SecurityUniverse.stock_code, SecurityUniverse.stock_name
-                ).filter(
-                    SecurityUniverse.is_active.is_(True),
-                    (
-                        SecurityUniverse.stock_code.contains(keyword)
-                        | SecurityUniverse.stock_name.contains(keyword)
-                    ),
-                )
-                rows = query.limit(settings.MAX_SEARCH_RESULTS).all()
-                if not rows:
-                    return []
-
-                codes = [str(r[0]).zfill(6) for r in rows]
-                names = {str(r[0]).zfill(6): str(r[1]) for r in rows}
-
-                # Batch query Tencent for real-time prices
-                quotes = tencent_quote(codes)
-
-                results = []
-                for code in codes:
-                    q = quotes.get(code, {})
-                    results.append(
-                        StockSearchResult(
-                            code=code,
-                            name=names.get(code, code),
-                            current_price=q.get("price", 0.0),
-                        )
-                    )
                 return results
-            finally:
-                db.close()
+            return []
         except Exception as e:
             raise Exception(f"搜索股票失败: {str(e)}")
 

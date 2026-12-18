@@ -2,6 +2,7 @@
 监控列表路由
 """
 
+import threading
 import time
 from datetime import date, timedelta
 from typing import Optional, Dict, Tuple
@@ -26,22 +27,24 @@ from app.utils.data_processor import DataProcessor
 
 router = APIRouter(prefix="/watchlist", tags=["监控列表"])
 
-# In-memory cache for GMM signal computation: {stock_code: (timestamp, signal_dict)}
-_signal_cache: Dict[str, Tuple[float, dict]] = {}
-_SIGNAL_CACHE_TTL = 60
+# GMM 拟合结果缓存：key=stock_code，value=(timestamp, fit_result)。
+# 只缓存与价格/阈值无关的拟合结果，信号在请求时按当前价与用户阈值即时计算，
+# 避免不同用户共享同一阈值结果，以及价格变动后 60s 内信号陈旧。
+_fit_cache: Dict[str, Tuple[float, Optional[dict]]] = {}
+_fit_cache_lock = threading.Lock()
+_FIT_CACHE_TTL = 60
+_FIT_CACHE_MAX_SIZE = 256
 
 
-def _compute_gmm_signal(
-    stock_code: str, current_price: float, db: Session
-) -> Optional[dict]:
-    """Compute GMM signal for a stock, with 60s cache."""
+def _get_gmm_fit(stock_code: str, db: Session) -> Optional[dict]:
+    """获取（带 60s TTL 与容量上限的）GMM 拟合结果。"""
     now = time.time()
-    if stock_code in _signal_cache:
-        ts, cached = _signal_cache[stock_code]
-        if now - ts < _SIGNAL_CACHE_TTL:
-            return cached
+    with _fit_cache_lock:
+        cached = _fit_cache.get(stock_code)
+    if cached is not None and now - cached[0] < _FIT_CACHE_TTL:
+        return cached[1]
 
-    threshold = 0.7
+    fit: Optional[dict] = None
     try:
         end_date = date.today()
         start_date = end_date - timedelta(days=3)
@@ -59,32 +62,55 @@ def _compute_gmm_signal(
             .order_by(StockMinuteData.trade_time)
             .all()
         )
-        if not rows:
-            _signal_cache[stock_code] = (now, None)
-            return None
+        if rows:
+            chart_data = [
+                {
+                    "datetime": str(r.trade_time),
+                    "price": r.close_price,
+                    "volume": r.volume,
+                    "open": r.open_price,
+                    "high": r.high_price,
+                    "low": r.low_price,
+                }
+                for r in rows
+            ]
+            fit = DataProcessor.fit_gaussian_mixture(chart_data)
+            if fit and "fit_curve" not in fit:
+                fit = None
+    except Exception:
+        fit = None
 
-        chart_data = [
-            {
-                "datetime": str(r.trade_time),
-                "price": r.close_price,
-                "volume": r.volume,
-                "open": r.open_price,
-                "high": r.high_price,
-                "low": r.low_price,
-            }
-            for r in rows
-        ]
+    with _fit_cache_lock:
+        if stock_code not in _fit_cache and len(_fit_cache) >= _FIT_CACHE_MAX_SIZE:
+            expired = [
+                key for key, (ts, _) in _fit_cache.items() if now - ts >= _FIT_CACHE_TTL
+            ]
+            for key in expired:
+                _fit_cache.pop(key, None)
+            if len(_fit_cache) >= _FIT_CACHE_MAX_SIZE:
+                _fit_cache.clear()
+        _fit_cache[stock_code] = (now, fit)
+    return fit
 
-        fit = DataProcessor.fit_gaussian_mixture(chart_data)
-        if not fit or "fit_curve" not in fit:
-            _signal_cache[stock_code] = (now, None)
-            return None
 
+def _compute_gmm_signal(
+    stock_code: str,
+    current_price: float,
+    db: Session,
+    threshold: float = 0.7,
+) -> Optional[dict]:
+    """按当前价与用户阈值计算 GMM 信号（拟合结果带缓存）。"""
+    fit = _get_gmm_fit(stock_code, db)
+    if not fit or "fit_curve" not in fit:
+        return None
+
+    try:
         prices = [p["price"] for p in fit["fit_curve"]]
         densities = [p["fitVolume"] for p in fit["fit_curve"]]
+        if not densities:
+            return None
         max_den = max(densities)
         if max_den <= 0:
-            _signal_cache[stock_code] = (now, None)
             return None
 
         cur_den = float(np.interp(current_price, prices, densities))
@@ -105,21 +131,17 @@ def _compute_gmm_signal(
             nearest = min(components, key=lambda c: abs(c["mean"] - current_price))
             nearest_peak = nearest["mean"]
 
-        result = {
+        return {
             "signal": signal,
             "density": round(percentile, 4),
             "peak_price": nearest_peak,
         }
-        _signal_cache[stock_code] = (now, result)
-        return result
-
     except Exception:
-        _signal_cache[stock_code] = (now, None)
         return None
 
 
 @router.get("", response_model=WatchListResponse)
-async def get_watchlist(
+def get_watchlist(
     current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)
 ):
     """
@@ -149,7 +171,10 @@ async def get_watchlist(
 
             # Compute GMM signal for alert-enabled stocks with valid price
             if item.alert_enabled and item.current_price is not None:
-                sig = _compute_gmm_signal(item.stock_code, item.current_price, db)
+                threshold = item.alert_threshold or current_user.alert_threshold or 0.7
+                sig = _compute_gmm_signal(
+                    item.stock_code, item.current_price, db, threshold
+                )
                 if sig:
                     item.gmm_signal = sig["signal"]
                     item.gmm_density = sig["density"]
@@ -159,7 +184,7 @@ async def get_watchlist(
 
 
 @router.post("", response_model=WatchListItemResponse)
-async def add_to_watchlist(
+def add_to_watchlist(
     request: AddWatchListRequest,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
@@ -199,7 +224,7 @@ async def add_to_watchlist(
 
 
 @router.put("/{item_id}", response_model=WatchListItemResponse)
-async def update_watchlist_item(
+def update_watchlist_item(
     item_id: int,
     request: UpdateWatchListRequest,
     current_user: User = Depends(get_current_active_user),
@@ -235,7 +260,7 @@ async def update_watchlist_item(
 
 
 @router.delete("/{item_id}", response_model=DeleteResponse)
-async def delete_watchlist_item(
+def delete_watchlist_item(
     item_id: int,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),

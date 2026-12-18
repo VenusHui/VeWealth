@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 import urllib.request
 from typing import Any, Optional
@@ -635,12 +636,28 @@ def _paginate_clist(fs: str, fields: str, pz: int = 500):
         time.sleep(0.3)
 
 
+# 全市场快照短 TTL 缓存：搜索兜底、告警批量取价等路径会共享，避免重复翻页抓取。
+_ALL_STOCKS_CACHE_TTL = 30.0
+_all_stocks_cache: Optional[tuple[float, pd.DataFrame]] = None
+_all_stocks_cache_lock = threading.Lock()
+
+
 def eastmoney_all_stocks() -> Optional[pd.DataFrame]:
     """Fetch all A-share real-time quotes (code, name, price).
 
     Uses Eastmoney clist/get with the full A-share filter, paginated.
     Follows the same pattern as industry_comparison() in a-stock-data.
+    Results are cached for a short TTL so repeated callers share one snapshot.
     """
+    global _all_stocks_cache
+    now = time.monotonic()
+    with _all_stocks_cache_lock:
+        if (
+            _all_stocks_cache is not None
+            and now - _all_stocks_cache[0] < _ALL_STOCKS_CACHE_TTL
+        ):
+            return _all_stocks_cache[1].copy()
+
     all_rows: list[dict] = []
     for rows, _total in _paginate_clist(A_SHARE_FILTER, "f2,f12,f14"):
         all_rows.extend(rows)
@@ -659,7 +676,9 @@ def eastmoney_all_stocks() -> Optional[pd.DataFrame]:
     if "price" in df.columns:
         df["price"] = pd.to_numeric(df["price"], errors="coerce")
 
-    return df
+    with _all_stocks_cache_lock:
+        _all_stocks_cache = (time.monotonic(), df)
+    return df.copy()
 
 
 # ---------------------------------------------------------------------------

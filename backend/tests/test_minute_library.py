@@ -520,6 +520,7 @@ def sqlite_session():
     session = sessionmaker(bind=engine)()
     yield session
     session.close()
+    engine.dispose()
 
 
 def _collector_df(symbol: str, period: str = "1"):

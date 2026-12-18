@@ -29,7 +29,7 @@ import app.services.screener_service as screener_module
 def _make_scanner_session(mock: bool = True):
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine, tables=[User.__table__, ScreenerJob.__table__])
-    return sessionmaker(bind=engine)
+    return engine, sessionmaker(bind=engine)
 
 
 def _insert_users(session_factory, user_ids):
@@ -85,7 +85,8 @@ class BackgroundTaskExecutorTests(unittest.TestCase):
 class ScreenerServicePersistenceTests(unittest.TestCase):
     def setUp(self):
         self.service = ScreenerService()
-        self.session_factory = _make_scanner_session()
+        self._engine, self.session_factory = _make_scanner_session()
+        self.addCleanup(self._engine.dispose)
         _insert_users(self.session_factory, [1, 2])  # user1 / user2
         patcher_session = patch.object(
             screener_module, "SessionLocal", self.session_factory

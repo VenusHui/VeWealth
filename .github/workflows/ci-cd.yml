@@ -83,7 +83,8 @@ jobs:
         run: |
           pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pytest
+          # 固定版本保证 CI 可复现（与 black 同理）
+          pip install pytest==8.4.2
 
       - name: Run backend unit tests
         working-directory: ./backend

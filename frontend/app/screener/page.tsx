@@ -114,7 +114,10 @@ export default function ScreenerPage() {
   // Poll scan status
   useEffect(() => {
     if (scan.status !== 'scanning' || !scan.scan_id) return
+    let inFlight = false
     const timer = setInterval(async () => {
+      if (inFlight) return
+      inFlight = true
       try {
         const resp = await axios.get(
           `${API_BASE_URL}/api/screener/scans/${scan.scan_id}`,
@@ -130,6 +133,8 @@ export default function ScreenerPage() {
         })
       } catch {
         // ignore polling errors
+      } finally {
+        inFlight = false
       }
     }, 2500)
     return () => clearInterval(timer)

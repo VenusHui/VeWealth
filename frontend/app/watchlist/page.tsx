@@ -93,7 +93,16 @@ export default function WatchListPage() {
   // Auto-poll quotes every 30s
   useEffect(() => {
     if (!isAuthenticated()) return
-    const timer = setInterval(() => fetchWatchList(), 30000)
+    let inFlight = false
+    const timer = setInterval(async () => {
+      if (inFlight) return
+      inFlight = true
+      try {
+        await fetchWatchList()
+      } finally {
+        inFlight = false
+      }
+    }, 30000)
     return () => clearInterval(timer)
   }, [fetchWatchList])
 

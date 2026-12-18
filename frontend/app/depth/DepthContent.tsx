@@ -1,10 +1,10 @@
 'use client'
 
 import { useMemo, useState, useEffect, useRef, useCallback } from 'react'
+import dynamic from 'next/dynamic'
 import { useRouter, useSearchParams } from 'next/navigation'
 import axios from 'axios'
 import { Alert, Button, Input, Select, Spin } from 'antd'
-import DepthChart from '../components/DepthChart'
 import DepthToolbar from '../components/DepthToolbar'
 import DepthStatistics from '../components/DepthStatistics'
 import { AppPage, EmptyState, InfoPill, MetricCard, SurfaceCard } from '../components/ui-shell'
@@ -61,6 +61,15 @@ interface TencentQuote {
   vol_ratio: number
   pe_static: number
 }
+
+const DepthChart = dynamic(() => import('../components/DepthChart'), {
+  ssr: false,
+  loading: () => (
+    <div className="flex h-[520px] items-center justify-center">
+      <Spin tip="图表加载中..." />
+    </div>
+  ),
+})
 
 const API_BASE_URL = getApiBaseUrl()
 

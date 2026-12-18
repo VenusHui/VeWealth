@@ -1,12 +1,12 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import dynamic from 'next/dynamic'
 import axios from 'axios'
 import { getApiBaseUrl } from '../lib/api'
 import { getAuthHeader, isAuthenticated } from '../lib/auth'
 import { MainTabSwitcher } from './components/MainTabSwitcher'
 import { BacktestRecordsPanel } from './components/BacktestRecordsPanel'
-import { BacktestDetailPanel } from './components/BacktestDetailPanel'
 import { BacktestCreatePanel } from './components/BacktestCreatePanel'
 import { StrategyManagementPanel } from './components/StrategyManagementPanel'
 import { ACTIVE_JOB_STATUSES } from './components/statusLabels'
@@ -31,6 +31,11 @@ import type {
 import { DEFAULT_COST_CONFIG } from './components/types'
 import { AppPage, CompactStatCard } from '../components/ui-shell'
 import { buildStrategyParams, defaultDateRange, validateStrategyParams } from './calc'
+
+const BacktestDetailPanel = dynamic(
+  () => import('./components/BacktestDetailPanel').then((m) => m.BacktestDetailPanel),
+  { ssr: false },
+)
 
 const API_BASE_URL = getApiBaseUrl()
 
@@ -418,16 +423,25 @@ export default function BacktestPage() {
 
   useEffect(() => {
     if (!recordsPolling) return
-    const timer = setInterval(() => {
-      fetchJobs(false)
-      fetchRuns(runsPage, runsPageSize)
+    let inFlight = false
+    const timer = setInterval(async () => {
+      if (inFlight) return
+      inFlight = true
+      try {
+        await Promise.all([fetchJobs(false), fetchRuns(runsPage, runsPageSize)])
+      } finally {
+        inFlight = false
+      }
     }, 10000)
     return () => clearInterval(timer)
   }, [recordsPolling, fetchJobs, fetchRuns, runsPage, runsPageSize])
 
   useEffect(() => {
     if (!job?.job_id) return
+    let inFlight = false
     const timer = setInterval(async () => {
+      if (inFlight) return
+      inFlight = true
       try {
         const resp = await axios.get(`${API_BASE_URL}/api/backtest/jobs/${job.job_id}`, {
           headers: getAuthHeader(),
@@ -443,6 +457,8 @@ export default function BacktestPage() {
         if (detail?.status === 'failed' || detail?.status === 'cancelled') clearInterval(timer)
       } catch {
         clearInterval(timer)
+      } finally {
+        inFlight = false
       }
     }, 10000)
     return () => clearInterval(timer)
