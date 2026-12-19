@@ -62,7 +62,9 @@ def init_db():
         stock_data,
         backtest,
         backtest_job,
+        screener_job,
         security_universe,
+        universe_snapshot,
         alert_history,
     )  # noqa
 

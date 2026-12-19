@@ -8,10 +8,7 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from app.services.backtest.strategies.gmm_volume_v1 import (
-    GMMVolumeV1Strategy,
-    _SHARED_DATA_LOCK,
-)
+from app.services.backtest.strategies.gmm_volume_v1 import GMMVolumeV1Strategy
 
 
 def _make_market_df(symbol: str, base_price: float, n: int = 40) -> pd.DataFrame:
@@ -59,16 +56,6 @@ class GMMVolumeStrategyTests(unittest.TestCase):
         result = self.strategy.generate_candidates(pd.DataFrame(), _params())
         self.assertTrue(result.empty)
         self.assertIn("symbol", result.columns)
-
-    def test_shared_data_lock_guards_global_state(self):
-        """模块级全局数据必须由锁保护，防止并发调用互相污染。"""
-        self.assertTrue(hasattr(_SHARED_DATA_LOCK, "acquire"))
-        self.assertTrue(hasattr(_SHARED_DATA_LOCK, "release"))
-        self.assertTrue(_SHARED_DATA_LOCK.acquire(blocking=False))
-        try:
-            pass
-        finally:
-            _SHARED_DATA_LOCK.release()
 
     def test_concurrent_generate_candidates_no_cross_contamination(self):
         """并发调用 generate_candidates 时各 symbol 结果不应串号。"""

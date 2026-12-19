@@ -93,7 +93,16 @@ export default function WatchListPage() {
   // Auto-poll quotes every 30s
   useEffect(() => {
     if (!isAuthenticated()) return
-    const timer = setInterval(() => fetchWatchList(), 30000)
+    let inFlight = false
+    const timer = setInterval(async () => {
+      if (inFlight) return
+      inFlight = true
+      try {
+        await fetchWatchList()
+      } finally {
+        inFlight = false
+      }
+    }, 30000)
     return () => clearInterval(timer)
   }, [fetchWatchList])
 
@@ -268,9 +277,9 @@ export default function WatchListPage() {
 
   return (
     <AppPage>
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[360px_1fr]">
+      <div className="ve-grid-fixed grid grid-cols-1 gap-4 xl:grid-cols-[360px_1fr]">
         {/* Left sidebar: add form + compact stats */}
-        <div className="space-y-4">
+        <div className="ve-scroll-col space-y-4">
           <div className="grid grid-cols-2 gap-2">
             <CompactStatCard label="监控" value={watchlist.length} tone="brand" />
             <CompactStatCard label="↑涨 ↓跌" value={`${upCount}/${downCount}`} />
@@ -319,7 +328,7 @@ export default function WatchListPage() {
         </div>
 
         {/* Right: watchlist table */}
-        <div className="min-w-0">
+        <div className="ve-scroll-col min-w-0">
           <SurfaceCard title="监控列表">
             {loading ? (
               <div className="py-16 text-center"><Spin /></div>
@@ -338,7 +347,7 @@ export default function WatchListPage() {
 
                 <div className="space-y-3 md:hidden">
                   {watchlist.map((item) => (
-                    <div key={item.id} className="rounded-[24px] border border-[var(--border-subtle)] bg-[rgba(255,255,255,0.75)] p-4">
+                    <div key={item.id} className="rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--panel)] p-4">
                       <div className="flex items-center justify-between gap-3">
                         <div>
                           <div className="font-semibold text-[var(--text-strong)]">{item.stock_name || item.stock_code}</div>

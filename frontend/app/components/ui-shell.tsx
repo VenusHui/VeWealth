@@ -103,9 +103,9 @@ export function MetricCard({
       <div className="flex items-start justify-between gap-3">
         <div className="space-y-2">
           <div className="text-xs font-medium uppercase tracking-[0.18em] text-[var(--text-dim)]">{label}</div>
-          <div className="text-2xl font-semibold tracking-tight text-[var(--text-strong)] md:text-3xl">{value}</div>
+          <div className="text-2xl font-semibold tracking-tight text-[var(--text-strong)] tabular-nums md:text-3xl">{value}</div>
         </div>
-        {icon ? <div className="ve-metric-icon">{icon}</div> : null}
+        {icon ? <div className="ve-metric-icon" aria-hidden="true">{icon}</div> : null}
       </div>
       {meta ? <div className="text-sm text-[var(--text-muted)]">{meta}</div> : null}
     </div>
@@ -127,11 +127,11 @@ export function CompactStatCard({
 }) {
   const valueColor =
     tone === 'brand' ? 'text-[var(--brand)]' :
-    tone === 'positive' ? 'text-red-500' :
-    tone === 'negative' ? 'text-green-500' :
+    tone === 'positive' ? 'text-[var(--up)]' :
+    tone === 'negative' ? 'text-[var(--down)]' :
     'text-[var(--text-strong)]'
   return (
-    <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--panel)] px-3 py-2.5 text-center">
+    <div className="rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--panel)] px-3 py-2.5 text-center">
       <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-dim)]">{label}</div>
       <div className={`mt-0.5 text-lg font-semibold tabular-nums ${valueColor}`}>{value}</div>
     </div>
@@ -175,7 +175,7 @@ export function QuickLinkCard({
     <Link href={href} className="ve-quick-link-card group">
       <div className="flex items-center justify-between gap-3">
         <span className="ve-info-pill">{label}</span>
-        <span className="text-sm text-[var(--text-dim)] transition-transform duration-200 group-hover:translate-x-1">→</span>
+        <span className="ve-arrow text-sm text-[var(--text-dim)]">→</span>
       </div>
       <div className="space-y-2">
         <h3 className="text-xl font-semibold tracking-tight text-[var(--text-strong)]">{title}</h3>

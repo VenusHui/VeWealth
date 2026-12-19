@@ -13,7 +13,7 @@ router = APIRouter(prefix="/scheduler", tags=["调度器管理"])
 
 
 @router.post("/run/collect-data")
-async def run_collect_data(
+def run_collect_data(
     current_user: User = Depends(get_current_active_user),
     trade_date: Optional[date] = Query(
         None, description="交易日期，格式：YYYY-MM-DD，默认为今天"
@@ -36,7 +36,7 @@ async def run_collect_data(
 
 
 @router.post("/run/check-alerts")
-async def run_check_alerts(current_user: User = Depends(get_current_active_user)):
+def run_check_alerts(current_user: User = Depends(get_current_active_user)):
     """
     手动触发价格预警检查
 

@@ -30,11 +30,32 @@ from app.schemas.backtest import (
     BacktestStrategyManagementDetailResponse,
 )
 from app.services.backtest import backtest_service, backtest_job_manager
+from app.services.backtest.registry import validate_strategy_runtime
 from app.services.backtest.strategy_management_service import (
     backtest_strategy_management_service,
 )
+from app.services.backtest.validators.strategy_validator import StrategyValidationError
 
 router = APIRouter(prefix="/backtest", tags=["backtest"])
+
+
+def _validate_submission(request: BacktestRunRequest):
+    """提交前共用同一套运行时校验；失败抛 StrategyValidationError（映射 422）。
+
+    通过后把类型强转 + 默认值填充后的 validated_params 写回 request，使后续运行实际
+    采用校验后的参数，而不是原始字符串/缺省值。
+
+    注意：validated_params 只含 strategy.param_schema 里的键；而 boards / exclude_st /
+    policy_profile 等 strategy_select 业务键由前端一并放入 strategy_params，并不在任何
+    策略的 param_schema 中。写回时需保留这些原始键透传，仅用校验值覆盖 schema 键，
+    否则板块筛选与「去 ST」会被静默重置为默认值（service._run_strategy_select_mode 读取
+    params["boards"] / params["exclude_st"]）。
+    """
+    _, validated_params = validate_strategy_runtime(
+        request.strategy_id, request.strategy_params, request.mode
+    )
+    # dict | dict：以原始参数为基底，仅覆盖已校验/强转的 schema 键；非 schema 键照原值透传
+    request.strategy_params = dict(request.strategy_params) | validated_params
 
 
 def _get_run_or_404(run_id: int, current_user: User, db: Session):
@@ -66,7 +87,7 @@ def _build_csv_response(filename: str, fieldnames: list[str], rows: list[dict]):
 
 
 @router.get("/strategies", response_model=BacktestStrategiesResponse)
-async def get_strategies(
+def get_strategies(
     current_user: User = Depends(get_current_active_user),
 ):
     return BacktestStrategiesResponse(data=backtest_service.list_strategies())
@@ -76,7 +97,7 @@ async def get_strategies(
     "/strategy-management/list",
     response_model=BacktestStrategyManagementListResponse,
 )
-async def get_strategy_management_list(
+def get_strategy_management_list(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     query: str | None = Query(None),
@@ -105,7 +126,7 @@ async def get_strategy_management_list(
     "/strategy-management/{strategy_id}",
     response_model=BacktestStrategyManagementDetailResponse,
 )
-async def get_strategy_management_detail(
+def get_strategy_management_detail(
     strategy_id: str,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
@@ -121,7 +142,7 @@ async def get_strategy_management_detail(
 
 
 @router.get("/universe/stats", response_model=BacktestUniverseStatsResponse)
-async def get_universe_stats(
+def get_universe_stats(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
@@ -130,7 +151,7 @@ async def get_universe_stats(
 
 
 @router.get("/observability", response_model=BacktestObservabilityResponse)
-async def get_backtest_observability(
+def get_backtest_observability(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
@@ -140,16 +161,21 @@ async def get_backtest_observability(
 
 
 @router.post("/run", response_model=BacktestRunResponse)
-async def run_backtest(
+def run_backtest(
     request: BacktestRunRequest,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
     try:
+        _validate_submission(request)
         result = backtest_service.run_backtest(
             request=request, current_user=current_user, db=db
         )
         return BacktestRunResponse(data=result)
+    except StrategyValidationError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=e.errors
+        )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
@@ -159,7 +185,7 @@ async def run_backtest(
 
 
 @router.get("/runs", response_model=BacktestRunListResponse)
-async def list_runs(
+def list_runs(
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
     current_user: User = Depends(get_current_active_user),
@@ -172,7 +198,7 @@ async def list_runs(
 
 
 @router.get("/runs/{run_id}", response_model=BacktestRunDetailResponse)
-async def get_run(
+def get_run(
     run_id: int,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
@@ -182,7 +208,7 @@ async def get_run(
 
 
 @router.get("/runs/{run_id}/overview", response_model=BacktestRunOverviewResponse)
-async def get_run_overview(
+def get_run_overview(
     run_id: int,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
@@ -198,7 +224,7 @@ async def get_run_overview(
 
 
 @router.get("/runs/{run_id}/trades", response_model=BacktestRunTradesResponse)
-async def get_run_trades(
+def get_run_trades(
     run_id: int,
     limit: int = Query(20, ge=1, le=200),
     offset: int = Query(0, ge=0),
@@ -217,7 +243,7 @@ async def get_run_trades(
 
 
 @router.get("/runs/{run_id}/rounds", response_model=BacktestRunRoundsResponse)
-async def get_run_rounds(
+def get_run_rounds(
     run_id: int,
     limit: int = Query(20, ge=1, le=200),
     offset: int = Query(0, ge=0),
@@ -236,7 +262,7 @@ async def get_run_rounds(
 
 
 @router.get("/runs/{run_id}/snapshots", response_model=BacktestRunSnapshotsResponse)
-async def get_run_snapshots(
+def get_run_snapshots(
     run_id: int,
     limit: int = Query(200, ge=1, le=10000),
     offset: int = Query(0, ge=0),
@@ -255,7 +281,7 @@ async def get_run_snapshots(
 
 
 @router.get("/runs/{run_id}/trades/export")
-async def export_run_trades_csv(
+def export_run_trades_csv(
     run_id: int,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
@@ -296,7 +322,7 @@ async def export_run_trades_csv(
 
 
 @router.get("/runs/{run_id}/rounds/export")
-async def export_run_rounds_csv(
+def export_run_rounds_csv(
     run_id: int,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
@@ -341,7 +367,7 @@ async def export_run_rounds_csv(
 @router.get(
     "/runs/{run_id}/strategy-config", response_model=BacktestRunStrategyConfigResponse
 )
-async def get_run_strategy_config(
+def get_run_strategy_config(
     run_id: int,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
@@ -357,7 +383,7 @@ async def get_run_strategy_config(
 
 
 @router.get("/runs/{run_id}/facts", response_model=BacktestRunFactsResponse)
-async def get_run_facts(
+def get_run_facts(
     run_id: int,
     benchmark_code: str | None = Query(None),
     compare_run_id: int | None = Query(None, ge=1),
@@ -376,16 +402,22 @@ async def get_run_facts(
 
 
 @router.post("/jobs", response_model=BacktestJobCreateResponse)
-async def create_backtest_job(
+def create_backtest_job(
     request: BacktestRunRequest,
     current_user: User = Depends(get_current_active_user),
 ):
-    job = backtest_job_manager.create_job(request, current_user)
-    return BacktestJobCreateResponse(data=job)
+    try:
+        _validate_submission(request)
+        job = backtest_job_manager.create_job(request, current_user)
+        return BacktestJobCreateResponse(data=job)
+    except StrategyValidationError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=e.errors
+        )
 
 
 @router.get("/jobs", response_model=BacktestJobListResponse)
-async def list_backtest_jobs(
+def list_backtest_jobs(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     current_user: User = Depends(get_current_active_user),
@@ -395,7 +427,7 @@ async def list_backtest_jobs(
 
 
 @router.get("/jobs/{job_id}", response_model=BacktestJobDetailResponse)
-async def get_backtest_job(
+def get_backtest_job(
     job_id: str,
     current_user: User = Depends(get_current_active_user),
 ):
@@ -404,7 +436,7 @@ async def get_backtest_job(
 
 
 @router.post("/jobs/{job_id}/cancel", response_model=BacktestJobDetailResponse)
-async def cancel_backtest_job(
+def cancel_backtest_job(
     job_id: str,
     current_user: User = Depends(get_current_active_user),
 ):
@@ -414,7 +446,7 @@ async def cancel_backtest_job(
 
 
 @router.post("/jobs/{job_id}/retry", response_model=BacktestJobDetailResponse)
-async def retry_backtest_job(
+def retry_backtest_job(
     job_id: str,
     current_user: User = Depends(get_current_active_user),
 ):

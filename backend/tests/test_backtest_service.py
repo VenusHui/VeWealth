@@ -11,7 +11,8 @@ import pandas as pd
 
 from app.services.backtest.service import BacktestService
 from app.services.backtest.costs import CostModel
-from app.services.backtest.engine import SymbolRunResult
+from app.services.universe_service import UniversePool
+from app.providers.provenance import DataProvenance
 
 
 class BacktestServiceUnitTests(unittest.TestCase):
@@ -271,8 +272,7 @@ class BacktestServiceUnitTests(unittest.TestCase):
 
     # _run_manual_symbols_mode tests
     @patch("app.services.backtest.service.stock_service")
-    @patch("app.services.backtest.service.run_for_symbol")
-    def test_run_manual_symbols_mode_success(self, mock_run, mock_stock_svc):
+    def test_run_manual_symbols_mode_success(self, mock_stock_svc):
         mock_stock_svc.get_daily_data.return_value = (
             pd.DataFrame(
                 {
@@ -283,25 +283,6 @@ class BacktestServiceUnitTests(unittest.TestCase):
             ),
             None,
             None,
-        )
-
-        mock_run.return_value = SymbolRunResult(
-            symbol="000001",
-            equity_curve=[{"datetime": "2026-01-01 00:00:00", "equity": 100000.0}],
-            position_curve=[
-                {
-                    "datetime": "2026-01-01 00:00:00",
-                    "shares": 0,
-                    "close": 10.0,
-                    "market_value": 0.0,
-                    "cash": 100000.0,
-                    "equity": 100000.0,
-                }
-            ],
-            trades=[],
-            warnings=[],
-            last_equity=100000.0,
-            final_position=0,
         )
 
         # Create a mock cost_config with model_dump() to simulate a Pydantic model
@@ -534,15 +515,26 @@ class BacktestServiceUnitTests(unittest.TestCase):
     @patch("app.services.backtest.service.stock_service")
     def test_strategy_select_skips_symbols_with_data_fetch_error(self, mock_stock_svc):
         """单只股票行情获取抛错不应中断整个 strategy_select 回测。"""
-        mock_stock_svc.get_all_stock_symbols.return_value = ["000001", "000002"]
+        mock_stock_svc.get_all_stock_symbols_with_meta.return_value = (
+            ["000001", "000002"],
+            {"source": "test", "st_filter_effective": True, "warning": None},
+        )
         mock_stock_svc.get_daily_data.side_effect = ValueError("行情源连接失败")
 
+        mock_cost_config = MagicMock()
+        mock_cost_config.model_dump.return_value = {
+            "commission_rate": 0.0003,
+            "min_commission": 5.0,
+            "stamp_tax_rate": 0.001,
+            "slippage_rate": 0.0005,
+        }
         request = self._make_request(
             mode="strategy_select",
             strategy_id="ma_cross_v1",
             symbols=[],
             pool_symbols=[],
             universe_type="all",
+            cost_config=mock_cost_config,
             strategy_params={
                 "boards": ["main"],
                 "exclude_st": True,
@@ -564,7 +556,10 @@ class BacktestServiceUnitTests(unittest.TestCase):
     @patch("app.services.backtest.service.stock_service")
     def test_strategy_select_skips_symbol_whose_candidates_raise(self, mock_stock_svc):
         """策略 generate_candidates 抛错应跳过该股票而不是失败整个任务。"""
-        mock_stock_svc.get_all_stock_symbols.return_value = ["000001"]
+        mock_stock_svc.get_all_stock_symbols_with_meta.return_value = (
+            ["000001"],
+            {"source": "test", "st_filter_effective": True, "warning": None},
+        )
 
         df = pd.DataFrame(
             {
@@ -579,15 +574,24 @@ class BacktestServiceUnitTests(unittest.TestCase):
         with patch("app.services.backtest.service.get_strategy") as mock_get_strategy:
             fake_strategy = MagicMock()
             fake_strategy.required_columns.return_value = {"datetime", "open", "close"}
+            fake_strategy.default_policy_profile.return_value = "vsd_v1_default"
             fake_strategy.generate_candidates.side_effect = ValueError("参数非法")
             mock_get_strategy.return_value = fake_strategy
 
+            mock_cost_config = MagicMock()
+            mock_cost_config.model_dump.return_value = {
+                "commission_rate": 0.0003,
+                "min_commission": 5.0,
+                "stamp_tax_rate": 0.001,
+                "slippage_rate": 0.0005,
+            }
             request = self._make_request(
                 mode="strategy_select",
                 strategy_id="ma_cross_v1",
                 symbols=[],
                 pool_symbols=[],
                 universe_type="all",
+                cost_config=mock_cost_config,
                 strategy_params={"boards": ["main"], "exclude_st": True},
             )
 
@@ -632,6 +636,154 @@ class CostModelTests(unittest.TestCase):
         model = CostModel(slippage_rate=0.0005)
         price = model.apply_sell_slippage(10.0)
         self.assertAlmostEqual(price, 10.0 * (1 - 0.0005))
+
+
+class PointInTimeUniverseTests(unittest.TestCase):
+    """VEW-26：回测按 as_of 选池 + 行情 provenance 覆盖提示。"""
+
+    def setUp(self):
+        self.service = BacktestService()
+
+    def test_resolve_universe_pool_uses_snapshot(self):
+        pool = UniversePool(
+            symbols=["000001"],
+            as_of=date(2026, 1, 1),
+            source="snapshot",
+            snapshot_date=date(2026, 1, 1),
+            st_filter_effective=True,
+            st_point_in_time=True,
+            warning=None,
+        )
+        with patch(
+            "app.services.backtest.service.universe_service.get_universe_as_of",
+            return_value=pool,
+        ):
+            symbols, note = self.service._resolve_universe_pool(
+                MagicMock(), date(2026, 1, 1), ["main"], True
+            )
+        self.assertEqual(symbols, ["000001"])
+        self.assertEqual(note["universe_source"], "snapshot")
+        self.assertEqual(note["snapshot_date"], "2026-01-01")
+        self.assertTrue(note["st_point_in_time"])
+        self.assertTrue(note["st_filter_effective"])
+
+    def test_resolve_universe_pool_current_universe_warns(self):
+        pool = UniversePool(
+            symbols=["000001"],
+            as_of=date(2026, 1, 1),
+            source="current_universe",
+            snapshot_date=None,
+            st_filter_effective=True,
+            st_point_in_time=False,
+            warning="数据库尚无快照，ST 过滤使用当前状态（非回测时点状态）",
+        )
+        with patch(
+            "app.services.backtest.service.universe_service.get_universe_as_of",
+            return_value=pool,
+        ):
+            symbols, note = self.service._resolve_universe_pool(
+                MagicMock(), date(2026, 1, 1), ["main"], True
+            )
+        self.assertEqual(symbols, ["000001"])
+        self.assertEqual(note["universe_source"], "current_universe")
+        self.assertFalse(note["st_point_in_time"])
+        self.assertIn("快照", note["universe_warning"])
+
+    def test_unified_portfolio_surfaces_provenance_coverage(self):
+        df = pd.DataFrame(
+            {
+                "datetime": pd.date_range("2026-01-01", periods=10, freq="D"),
+                "open": [10.0] * 10,
+                "close": [10.0] * 10,
+            }
+        )
+        df.attrs["provenance"] = DataProvenance(
+            source="mootdx",
+            adjustment="qfq",
+            requested_start="2026-01-01",
+            requested_end="2026-01-31",
+            actual_start="2026-01-01",
+            actual_end="2026-01-10",
+            bar_count=10,
+            last_bar="2026-01-10",
+            gap=True,
+            failure_reason=None,
+        )
+
+        class StubStrategy:
+            def required_columns(self):
+                return {"datetime"}
+
+            def default_policy_profile(self):
+                return "default"
+
+            def generate_candidates(self, work, params):
+                return pd.DataFrame(
+                    {
+                        "trade_date": [work["datetime"].iloc[-1]],
+                        "symbol": [work["symbol"].iloc[-1]],
+                        "signal_strength": [0.5],
+                    }
+                )
+
+        pipeline = {
+            "ranking": SimpleNamespace(rank=lambda df, context: df),
+            "selection": SimpleNamespace(
+                select=lambda df, portfolio_state, context: df
+            ),
+            "allocation": SimpleNamespace(
+                allocate=lambda df, equity, risk_state, context: df
+            ),
+            "risk": SimpleNamespace(
+                check_pre_trade=lambda df, portfolio_state, context: df
+            ),
+        }
+        stub_portfolio = SimpleNamespace(
+            equity_curve=[],
+            trades=[],
+            warnings=[],
+            final_positions=[],
+            positions_snapshot=[],
+        )
+
+        mock_cost_config = MagicMock()
+        mock_cost_config.model_dump.return_value = {
+            "commission_rate": 0.0003,
+            "min_commission": 5.0,
+            "stamp_tax_rate": 0.001,
+            "slippage_rate": 0.0005,
+        }
+        request = BacktestServiceUnitTests._make_request(
+            mode="manual_symbols",
+            strategy_params={"hold_days": 5},
+            cost_config=mock_cost_config,
+        )
+
+        with patch.object(
+            BacktestService, "_fetch_daily_with_warmup", return_value=(df, None)
+        ), patch(
+            "app.services.backtest.service.resolve_profile", return_value=pipeline
+        ), patch(
+            "app.services.backtest.service.run_portfolio", return_value=stub_portfolio
+        ), patch(
+            "app.services.backtest.service.calc_summary",
+            return_value={"total_return": 0.0, "total_trades": 0},
+        ):
+            result = self.service._run_unified_portfolio(
+                request=request,
+                symbols=["000001"],
+                strategy=StubStrategy(),
+                progress_callback=None,
+                db=None,
+                include_diagnostics=True,
+                universe_filter={"boards": ["main"], "exclude_st": True},
+            )
+
+        diagnostics = result["diagnostics"]["data_provenance"]
+        self.assertEqual(diagnostics["gap_count"], 1)
+        self.assertEqual(diagnostics["source_counts"], {"mootdx": 1})
+        self.assertTrue(diagnostics["degraded"])
+        self.assertTrue(any("行情覆盖不完整" in w for w in result["warnings"]))
 
 
 if __name__ == "__main__":

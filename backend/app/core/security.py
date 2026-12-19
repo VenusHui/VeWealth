@@ -2,6 +2,7 @@
 安全认证模块
 """
 
+import hmac
 from datetime import datetime, timedelta
 from typing import Optional
 import jwt
@@ -67,7 +68,7 @@ def verify_master_key(key: str) -> bool:
     Returns:
         是否匹配
     """
-    return key == settings.MASTER_KEY
+    return hmac.compare_digest(key.encode("utf-8"), settings.MASTER_KEY.encode("utf-8"))
 
 
 def hash_password(password: str) -> str:

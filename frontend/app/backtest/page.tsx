@@ -1,19 +1,21 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import dynamic from 'next/dynamic'
 import axios from 'axios'
 import { getApiBaseUrl } from '../lib/api'
 import { clearAuth, getAuthHeader, isAuthenticated } from '../lib/auth'
 import { MainTabSwitcher } from './components/MainTabSwitcher'
 import { BacktestRecordsPanel } from './components/BacktestRecordsPanel'
-import { BacktestDetailPanel } from './components/BacktestDetailPanel'
 import { BacktestCreatePanel } from './components/BacktestCreatePanel'
 import { StrategyManagementPanel } from './components/StrategyManagementPanel'
 import { ACTIVE_JOB_STATUSES } from './components/statusLabels'
 import type {
+  BacktestObservability,
   BacktestOverview,
   BacktestFacts,
   BacktestResult,
+  CostConfig,
   DetailTab,
   JobItem,
   MainTab,
@@ -24,9 +26,16 @@ import type {
   StrategyConfig,
   StrategyManagementListItem,
   TradeRow,
+  UniverseStats,
 } from './components/types'
+import { DEFAULT_COST_CONFIG } from './components/types'
 import { AppPage, CompactStatCard } from '../components/ui-shell'
-import { parseStrategyParams } from './calc'
+import { buildStrategyParams, defaultDateRange, validateStrategyParams } from './calc'
+
+const BacktestDetailPanel = dynamic(
+  () => import('./components/BacktestDetailPanel').then((m) => m.BacktestDetailPanel),
+  { ssr: false },
+)
 
 const API_BASE_URL = getApiBaseUrl()
 
@@ -56,18 +65,27 @@ export default function BacktestPage() {
   const [universeType, setUniverseType] = useState<'all' | 'custom'>('all')
   const [symbols, setSymbols] = useState('000001')
   const [poolSymbols, setPoolSymbols] = useState('')
-  const [boardFilters, setBoardFilters] = useState<Array<'main' | 'gem' | 'star' | 'bse'>>(['main'])
+  const [boardFilters, setBoardFilters] = useState<Array<'main' | 'gem' | 'star' | 'bse'>>(['main', 'gem', 'star', 'bse'])
   const [excludeSt, setExcludeSt] = useState(true)
-  const [startDate, setStartDate] = useState('2025-01-01')
-  const [endDate, setEndDate] = useState('2025-12-31')
+  const [initialRange] = useState(() => defaultDateRange())
+  const [startDate, setStartDate] = useState(initialRange.startDate)
+  const [endDate, setEndDate] = useState(initialRange.endDate)
   const [initialCash, setInitialCash] = useState('100000')
   const [name, setName] = useState('我的回测')
+  const [costConfig, setCostConfig] = useState<CostConfig>(DEFAULT_COST_CONFIG)
+  const [benchmark, setBenchmark] = useState('不使用')
+  const [universeStats, setUniverseStats] = useState<UniverseStats | undefined>(undefined)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
   const [job, setJob] = useState<JobItem | null>(null)
   const [jobs, setJobs] = useState<JobItem[]>([])
   const [jobsLoading, setJobsLoading] = useState(false)
+  const [jobsError, setJobsError] = useState<string | null>(null)
+  const [runsError, setRunsError] = useState<string | null>(null)
+  const [observability, setObservability] = useState<BacktestObservability | null>(null)
+  const [observabilityLoading, setObservabilityLoading] = useState(false)
+  const [observabilityError, setObservabilityError] = useState<string | null>(null)
   const [result, setResult] = useState<BacktestResult | null>(null)
 
   const [runs, setRuns] = useState<RunItem[]>([])
@@ -104,6 +122,13 @@ export default function BacktestPage() {
     snapshots: false,
     strategy: false,
   })
+  const [detailError, setDetailError] = useState<Record<DetailTab, string | null>>({
+    overview: null,
+    trades: null,
+    rounds: null,
+    snapshots: null,
+    strategy: null,
+  })
 
   const [strategyManagementItems, setStrategyManagementItems] = useState<StrategyManagementListItem[]>([])
   const [strategyManagementLoading, setStrategyManagementLoading] = useState(false)
@@ -125,8 +150,10 @@ export default function BacktestPage() {
       })
       setRuns(resp.data?.data || [])
       setRunsTotal(resp.data?.total || 0)
+      setRunsError(null)
     } catch {
-      // ignore
+      // 网络失败显示可重试状态，轮询恢复后自动清除
+      setRunsError('网络请求失败，请检查网络后重试（恢复后自动重新轮询）')
     } finally {
       setRunsLoading(false)
     }
@@ -140,10 +167,27 @@ export default function BacktestPage() {
         headers: getAuthHeader(),
       })
       setJobs(resp.data?.data || [])
+      setJobsError(null)
     } catch {
-      // ignore
+      setJobsError('网络请求失败，请检查网络后重试（恢复后自动重新轮询）')
     } finally {
       if (showLoading) setJobsLoading(false)
+    }
+  }, [])
+
+  const fetchObservability = useCallback(async () => {
+    if (!isAuthenticated()) return
+    setObservabilityLoading(true)
+    try {
+      const resp = await axios.get(`${API_BASE_URL}/api/backtest/observability`, {
+        headers: getAuthHeader(),
+      })
+      setObservability(resp.data?.data || null)
+      setObservabilityError(null)
+    } catch {
+      setObservabilityError('网络请求失败，请检查网络后重试')
+    } finally {
+      setObservabilityLoading(false)
     }
   }, [])
 
@@ -179,6 +223,25 @@ export default function BacktestPage() {
     }
   }, [strategyManagementPage, strategyManagementPageSize, strategyManagementQuery, strategyManagementUsable])
 
+  // 任务卡：取消 / 重试（VEW-29）。失败 tab 原地重试亦复用此接口语义。
+  const cancelJob = useCallback(async (jobId: string) => {
+    try {
+      await axios.post(`${API_BASE_URL}/api/backtest/jobs/${jobId}/cancel`, null, { headers: getAuthHeader() })
+      fetchJobs()
+    } catch {
+      setJobsError('取消任务失败，请重试')
+    }
+  }, [fetchJobs])
+
+  const retryJob = useCallback(async (jobId: string) => {
+    try {
+      await axios.post(`${API_BASE_URL}/api/backtest/jobs/${jobId}/retry`, null, { headers: getAuthHeader() })
+      fetchJobs()
+    } catch {
+      setJobsError('重试任务失败，请重试')
+    }
+  }, [fetchJobs])
+
   const loadRunDetail = (runId: number) => {
     setRunOverview(null)
     setRunTrades([])
@@ -194,6 +257,7 @@ export default function BacktestPage() {
     setRunStrategyConfig(null)
     setDetailLoading({ overview: false, trades: false, rounds: false, snapshots: false, strategy: false })
     setDetailLoaded({ overview: false, trades: false, rounds: false, snapshots: false, strategy: false })
+    setDetailError({ overview: null, trades: null, rounds: null, snapshots: null, strategy: null })
     setSelectedRunId(runId)
     setMainTab('detail')
     setDetailTab('overview')
@@ -208,6 +272,7 @@ export default function BacktestPage() {
   ) => {
     const headers = getAuthHeader()
     setDetailLoading((prev) => ({ ...prev, [tab]: true }))
+    setDetailError((prev) => ({ ...prev, [tab]: null }))
 
     try {
       if (tab === 'overview') {
@@ -249,11 +314,26 @@ export default function BacktestPage() {
         const resp = await axios.get(`${API_BASE_URL}/api/backtest/runs/${runId}/strategy-config`, { headers })
         setRunStrategyConfig(resp.data?.data || null)
       }
+      // 仅成功才标记为 loaded；失败保留 error，供原地重试，避免自动重载成环
+      setDetailLoaded((prev) => ({ ...prev, [tab]: true }))
+    } catch {
+      setDetailError((prev) => ({ ...prev, [tab]: '数据加载失败，请检查网络后重试' }))
     } finally {
       setDetailLoading((prev) => ({ ...prev, [tab]: false }))
-      setDetailLoaded((prev) => ({ ...prev, [tab]: true }))
     }
   }, [runRoundsPage, runRoundsPageSize, runTradesPage, runTradesPageSize])
+
+  // 失败 tab 原地重试：清空错误并重新拉取该 tab。snapshots 需要携带对比选项。
+  const retryDetailTab = useCallback((tab: DetailTab) => {
+    if (!selectedRunId) return
+    setDetailError((prev) => ({ ...prev, [tab]: null }))
+    setDetailLoaded((prev) => ({ ...prev, [tab]: false }))
+    if (tab === 'snapshots') {
+      loadDetailTabData(selectedRunId, 'snapshots', undefined, undefined, { benchmarkCode: snapshotBenchmarkCode, compareRunId: snapshotCompareRunId })
+      return
+    }
+    loadDetailTabData(selectedRunId, tab)
+  }, [selectedRunId, loadDetailTabData, snapshotBenchmarkCode, snapshotCompareRunId])
 
   const downloadCsv = async (url: string, filename: string) => {
     const resp = await axios.get(url, {
@@ -287,7 +367,11 @@ export default function BacktestPage() {
         const resp = await axios.get(`${API_BASE_URL}/api/backtest/strategies`, {
           headers: getAuthHeader(),
         })
-        const list: Strategy[] = Array.isArray(resp.data?.data) ? (resp.data.data as Strategy[]) : []
+        // 下拉仅展示可用策略：不可用策略已在后端判定（无信号/契约不完整），
+        // 前端不再把「合法参数但稳定 0 命中」的策略透出给用户。
+        const list: Strategy[] = Array.isArray(resp.data?.data)
+          ? (resp.data.data as Strategy[]).filter((s) => s.usable)
+          : []
         setStrategies(list)
         if (list.length > 0) {
           setStrategyId(list[0].strategy_id)
@@ -305,7 +389,13 @@ export default function BacktestPage() {
 
     fetchStrategies()
     fetchJobs()
-  }, [fetchJobs, mounted])
+    fetchObservability()
+    // 提交前预检所需的股票池统计（板块数量/是否含 ST），用于展示预计扫描数量。
+    axios
+      .get(`${API_BASE_URL}/api/backtest/universe/stats`, { headers: getAuthHeader() })
+      .then((resp) => setUniverseStats(resp.data?.data))
+      .catch(() => setUniverseStats(undefined))
+  }, [fetchJobs, fetchObservability, mounted])
 
   useEffect(() => {
     if (!mounted) return
@@ -336,18 +426,37 @@ export default function BacktestPage() {
     setStrategyParams(defaults)
   }, [selectedStrategy])
 
+  // 切换到仅支持部分模式的策略时，自动回落到该策略支持的第一个模式，
+  // 避免停留在不可用模式上（配合下拉禁用逻辑）。
+  useEffect(() => {
+    if (!selectedStrategy) return
+    const supported = selectedStrategy.supported_modes
+    if (Array.isArray(supported) && supported.length > 0 && !supported.includes(mode)) {
+      setMode(supported[0] as 'manual_symbols' | 'strategy_select')
+    }
+  }, [selectedStrategy, mode])
+
   useEffect(() => {
     if (!recordsPolling) return
-    const timer = setInterval(() => {
-      fetchJobs(false)
-      fetchRuns(runsPage, runsPageSize)
+    let inFlight = false
+    const timer = setInterval(async () => {
+      if (inFlight) return
+      inFlight = true
+      try {
+        await Promise.all([fetchJobs(false), fetchRuns(runsPage, runsPageSize)])
+      } finally {
+        inFlight = false
+      }
     }, 10000)
     return () => clearInterval(timer)
   }, [recordsPolling, fetchJobs, fetchRuns, runsPage, runsPageSize])
 
   useEffect(() => {
     if (!job?.job_id) return
+    let inFlight = false
     const timer = setInterval(async () => {
+      if (inFlight) return
+      inFlight = true
       try {
         const resp = await axios.get(`${API_BASE_URL}/api/backtest/jobs/${job.job_id}`, {
           headers: getAuthHeader(),
@@ -363,6 +472,8 @@ export default function BacktestPage() {
         if (detail?.status === 'failed' || detail?.status === 'cancelled') clearInterval(timer)
       } catch {
         clearInterval(timer)
+      } finally {
+        inFlight = false
       }
     }, 10000)
     return () => clearInterval(timer)
@@ -376,14 +487,14 @@ export default function BacktestPage() {
 
   useEffect(() => {
     if (mainTab !== 'detail' || !selectedRunId) return
-    if (detailTab === 'overview' && !detailLoaded.overview && !detailLoading.overview) return void loadDetailTabData(selectedRunId, 'overview')
-    if (detailTab === 'trades' && !detailLoaded.trades && !detailLoading.trades) return void loadDetailTabData(selectedRunId, 'trades')
-    if (detailTab === 'rounds' && !detailLoaded.rounds && !detailLoading.rounds) return void loadDetailTabData(selectedRunId, 'rounds')
-    if (detailTab === 'snapshots' && !detailLoaded.snapshots && !detailLoading.snapshots) {
+    if (detailTab === 'overview' && !detailLoaded.overview && !detailLoading.overview && !detailError.overview) return void loadDetailTabData(selectedRunId, 'overview')
+    if (detailTab === 'trades' && !detailLoaded.trades && !detailLoading.trades && !detailError.trades) return void loadDetailTabData(selectedRunId, 'trades')
+    if (detailTab === 'rounds' && !detailLoaded.rounds && !detailLoading.rounds && !detailError.rounds) return void loadDetailTabData(selectedRunId, 'rounds')
+    if (detailTab === 'snapshots' && !detailLoaded.snapshots && !detailLoading.snapshots && !detailError.snapshots) {
       return void loadDetailTabData(selectedRunId, 'snapshots', undefined, undefined, { benchmarkCode: snapshotBenchmarkCode, compareRunId: snapshotCompareRunId })
     }
-    if (detailTab === 'strategy' && !detailLoaded.strategy && !detailLoading.strategy) return void loadDetailTabData(selectedRunId, 'strategy')
-  }, [mainTab, selectedRunId, detailTab, detailLoaded, detailLoading, loadDetailTabData, snapshotBenchmarkCode, snapshotCompareRunId])
+    if (detailTab === 'strategy' && !detailLoaded.strategy && !detailLoading.strategy && !detailError.strategy) return void loadDetailTabData(selectedRunId, 'strategy')
+  }, [mainTab, selectedRunId, detailTab, detailLoaded, detailLoading, detailError, loadDetailTabData, snapshotBenchmarkCode, snapshotCompareRunId])
 
   const handleRun = async () => {
     if (!isAuthenticated()) {
@@ -394,11 +505,20 @@ export default function BacktestPage() {
       setLoading(true)
       setError('')
       setResult(null)
-      const castParams = parseStrategyParams(strategyParams)
+      if (!strategyId) {
+        setError('请选择策略')
+        return
+      }
+      const validation = validateStrategyParams(selectedStrategy, strategyParams, mode)
+      if (!validation.valid) {
+        setError(validation.errors.join('；'))
+        return
+      }
       if (mode === 'strategy_select' && boardFilters.length === 0) {
         setError('请至少选择一个板块')
         return
       }
+      const castParams = buildStrategyParams(selectedStrategy, strategyParams, mode)
       if (mode === 'strategy_select') {
         castParams.boards = boardFilters
         castParams.exclude_st = excludeSt
@@ -414,6 +534,13 @@ export default function BacktestPage() {
         start_date: startDate,
         end_date: endDate,
         initial_cash: Number(initialCash),
+        benchmark: benchmark === '不使用' ? null : benchmark,
+        cost_config: {
+          commission_rate: Number(costConfig.commission_rate),
+          min_commission: Number(costConfig.min_commission),
+          stamp_tax_rate: Number(costConfig.stamp_tax_rate),
+          slippage_rate: Number(costConfig.slippage_rate),
+        },
       }
       const resp = await axios.post(`${API_BASE_URL}/api/backtest/jobs`, payload, { headers: getAuthHeader() })
       setJob(resp.data?.data)
@@ -462,9 +589,9 @@ export default function BacktestPage() {
 
   return (
     <AppPage>
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[360px_1fr]">
+      <div className="ve-grid-fixed grid grid-cols-1 gap-4 xl:grid-cols-[360px_1fr]">
         {/* Left sidebar: form + compact stats */}
-        <div className="space-y-4">
+        <div className="ve-scroll-col space-y-4">
           <div className="grid grid-cols-3 gap-2">
             <CompactStatCard label="策略" value={strategies.length} tone="brand" />
             <CompactStatCard label="记录" value={runsTotal} />
@@ -486,6 +613,9 @@ export default function BacktestPage() {
             strategyParams={strategyParams}
             boardFilters={boardFilters}
             excludeSt={excludeSt}
+            costConfig={costConfig}
+            benchmark={benchmark}
+            universeStats={universeStats}
             loading={loading}
             error={error}
             onNameChange={setName}
@@ -508,19 +638,23 @@ export default function BacktestPage() {
             }}
             onExcludeStChange={setExcludeSt}
             onStrategyParamChange={(k, v) => setStrategyParams((prev) => ({ ...prev, [k]: v }))}
+            onCostConfigChange={(k, v) => setCostConfig((prev) => ({ ...prev, [k]: Number(v) }))}
+            onBenchmarkChange={setBenchmark}
             onSubmit={handleRun}
           />
         </div>
 
         {/* Right: results area */}
-        <div className="space-y-4 min-w-0">
+        <div className="ve-scroll-col space-y-4 min-w-0">
           <MainTabSwitcher activeTab={mainTab} onChange={setMainTab} />
 
           {mainTab === 'records' ? (
             <BacktestRecordsPanel
               runs={runs}
               runsLoading={runsLoading}
-              activeJobs={activeJobs}
+              jobs={jobs}
+              onCancelJob={cancelJob}
+              onRetryJob={retryJob}
               pollingActive={recordsPolling}
               onRefresh={() => {
                 fetchJobs(false)
@@ -535,6 +669,11 @@ export default function BacktestPage() {
                 setRunsPageSize(size)
                 setRunsPage(1)
               }}
+              jobsError={jobsError || runsError}
+              observability={observability}
+              observabilityLoading={observabilityLoading}
+              observabilityError={observabilityError}
+              onRefreshObservability={fetchObservability}
             />
           ) : null}
 
@@ -566,6 +705,8 @@ export default function BacktestPage() {
               roundsPageSize={runRoundsPageSize}
               onRoundsPageChange={changeRoundsPage}
               onRoundsPageSizeChange={changeRoundsPageSize}
+              detailError={detailError}
+              onRetryTab={retryDetailTab}
             />
           ) : null}
 
@@ -596,7 +737,7 @@ export default function BacktestPage() {
           ) : null}
 
           {result ? (
-            <div className="rounded-[24px] border border-[rgba(21,128,61,0.16)] bg-[rgba(240,253,244,0.92)] px-5 py-4 text-sm text-green-800">
+            <div className="rounded-[var(--radius-card)] border border-[var(--success-border)] bg-[var(--success-soft)] px-5 py-4 text-sm text-[var(--success)]">
               回测完成：Run #{result.run_id}，共 {result.trades?.length || 0} 笔交易。
             </div>
           ) : null}
