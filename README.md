@@ -615,16 +615,22 @@ python backend/scripts/refresh_a_share_symbols.py
 
 ### 自动部署（GitHub Actions CI/CD）
 
-本项目已配置完整的 CI/CD 流程，推送代码到 `main` 或 `dev/**` 分支自动触发构建和部署。
+本项目使用三级分支发布流程：
 
-**工作流程**：
-1. 推送代码到 `main` 或 `dev/**` 分支
-2. 自动执行代码检查（Black / ESLint）和后端单元测试（pytest）
-3. 自动执行 Docker 构建
-4. 通过 SSH 自动部署到服务器
-5. 执行健康检查确保服务正常
+1. **特性分支** (`feature/*` / `fix/*` / `agent/*`) → PR 到 `dev/vX.Y.Z`
+   - 触发完整 CI：Black / ESLint / 前端 vitest / 后端 pytest / Secret Scan / Docker 构建测试
+2. **开发集成分支** `dev/vX.Y.Z` → PR 到 `release/vX.Y.Z-main-deploy`
+   - 作为发布候选分支，同样运行完整 CI
+3. **发布分支** `release/vX.Y.Z-main-deploy` → PR 到 `main`
+   - 合并到 `main` 后，GitHub Actions 自动通过 SSH 部署生产环境并执行健康检查
 
-**手动部署**：在 GitHub Actions 页面可以手动触发部署（`manual-deploy.yml`）。
+**触发规则**：
+- 推送到 `main`：运行 CI 并自动部署生产环境（同一时间只允许一个生产部署）
+- 推送到 `dev/**`、`release/**`：只运行 CI，不触发部署
+- 任意指向 `main` / `dev/**` / `release/**` 的 PR：自动运行 CI
+- 手动部署：在 GitHub Actions 页面触发 `manual-deploy.yml`，仅允许 `main` 或 `release/*` 分支，与自动部署串行执行
+
+**本地代码检查**：推送前可运行 `./.github/scripts/local-lint.sh`，与 CI 的 lint job 保持一致（Black 固定版本 + ESLint + 前端单元测试）。
 
 ## 🤝 贡献指南
 
@@ -637,17 +643,18 @@ python backend/scripts/refresh_a_share_symbols.py
 5. 开启 Pull Request
 
 **开发流程**：
-- 推送到 `main` 分支：自动部署到生产环境
-- 推送到 `dev/*` 分支：自动执行 CI 检查
-- 创建 Pull Request：自动运行测试
+- 从当前 `dev/vX.Y.Z` 创建 `feature/*` / `fix/*` 分支开发，PR 合回 `dev/vX.Y.Z`
+- `dev/vX.Y.Z` 稳定后 PR 到 `release/vX.Y.Z-main-deploy` 做发布验证
+- `release/vX.Y.Z-main-deploy` 验证通过后 PR 到 `main`，合并后自动部署到生产环境
+- 不要直接推送到 `main` 或发布分支；创建 Pull Request 会自动运行测试
 
 **本地测试工具**：
 ```bash
-# 测试 Docker 构建
-./.github/scripts/test-build.sh
-
-# 测试代码质量
+# 代码质量检查（Black + ESLint + 前端单元测试）
 ./.github/scripts/local-lint.sh
+
+# 后端单元测试
+cd backend && python -m pytest tests -v
 ```
 
 ## 📄 开源协议

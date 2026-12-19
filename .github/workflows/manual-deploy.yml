@@ -3,26 +3,40 @@ name: Manual Deploy
 on:
   workflow_dispatch:
     inputs:
-      environment:
-        description: '部署环境'
-        required: true
-        default: 'production'
-        type: choice
-        options:
-          - production
-          - staging
       skip_tests:
-        description: '跳过测试（不推荐）'
+        description: '跳过测试（仅紧急情况，不推荐）'
         required: false
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
+# 与 ci-cd.yml 的 deploy job 共用生产部署锁：手动部署与 main 自动部署必须串行，
+# 否则两个流程同时 git reset / docker-compose down 会互相破坏。
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
 jobs:
   manual-deploy:
-    name: Manual Deploy to ${{ inputs.environment }}
+    name: Manual Deploy to Production
     runs-on: ubuntu-latest
-    
+
     steps:
+      - name: Validate deploy ref
+        run: |
+          case "${GITHUB_REF}" in
+            refs/heads/main|refs/heads/release/*)
+              echo "✅ 允许部署的分支: ${GITHUB_REF}"
+              ;;
+            *)
+              echo "❌ 仅允许部署 main 或 release/* 分支，当前为: ${GITHUB_REF}"
+              echo "   请通过 PR 走正常的 dev -> release -> main 发布流程。"
+              exit 1
+              ;;
+          esac
+
       - name: Checkout code
         uses: actions/checkout@v4
 
@@ -31,7 +45,7 @@ jobs:
           echo "=========================================="
           echo "🚀 手动部署触发"
           echo "=========================================="
-          echo "环境: ${{ inputs.environment }}"
+          echo "环境: production"
           echo "分支: ${{ github.ref }}"
           echo "提交: ${{ github.sha }}"
           echo "触发者: ${{ github.actor }}"
@@ -50,7 +64,8 @@ jobs:
         run: |
           pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pytest
+          # 与 ci-cd.yml 保持同一版本，避免本地/CI 行为漂移
+          pip install pytest==8.4.2
 
       - name: Run backend unit tests
         if: ${{ !inputs.skip_tests }}
@@ -68,19 +83,23 @@ jobs:
           port: ${{ secrets.SERVER_PORT || 22 }}
           # 与 ci-cd.yml 保持一致：镜像构建可能超过默认 10 分钟（VEW-15）
           command_timeout: 30m
+          # 任何一步失败立即中止远端脚本，避免部署失败却继续执行到成功摘要
+          script_stop: true
           script: |
+            set -e
             echo "=========================================="
-            echo "🚀 手动部署 VeWealth - ${{ inputs.environment }}"
+            echo "🚀 手动部署 VeWealth - production"
             echo "=========================================="
-            
+
             DEPLOY_DIR="${{ secrets.DEPLOY_PATH || '/home/ubuntu/repo/VeWealth' }}"
-            
-            cd $DEPLOY_DIR
-            
+
+            cd "$DEPLOY_DIR"
+
             # 拉取最新代码
             echo "📥 拉取最新代码..."
+            BRANCH_NAME="${{ github.ref_name }}"
             git fetch origin
-            git reset --hard origin/${{ github.ref_name }}
+            git reset --hard "origin/$BRANCH_NAME"
             
             # 显示当前版本信息
             echo "📋 当前版本信息："
@@ -101,16 +120,16 @@ jobs:
 
             # 停止服务
             echo "🛑 停止服务..."
-            docker-compose down
+            docker-compose down || true
 
             # 清理悬空镜像（上一版镜像在 up --build 后会变成 dangling，这条路同样在堆）。
             # ⚠️ 绝不能加 -a：会删掉未被运行中容器引用的镜像，波及 vechart 等其它栈与回滚镜像。
             echo "🧹 清理悬空镜像..."
             docker image prune -f
 
-            # 构建并启动
+            # 构建并启动（与 ci-cd.yml 共用 docker-start.sh，统一 ENV=prod 与构建参数）
             echo "🏗️  构建并启动服务..."
-            ENV=prod docker-compose up -d --build
+            bash docker-start.sh
 
             # 清理构建缓存，防止 40G 单盘被每次部署累积的 BuildKit cache 持续吃满（VEW-68）。
             #
@@ -205,7 +224,7 @@ jobs:
         run: |
           echo "### 🚀 手动部署摘要" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "- **环境**: ${{ inputs.environment }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **环境**: production" >> $GITHUB_STEP_SUMMARY
           echo "- **分支**: ${{ github.ref_name }}" >> $GITHUB_STEP_SUMMARY
           echo "- **提交**: ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
           echo "- **触发者**: ${{ github.actor }}" >> $GITHUB_STEP_SUMMARY

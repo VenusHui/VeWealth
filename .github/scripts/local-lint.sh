@@ -5,6 +5,8 @@
 
 set -e
 
+FAILED=0
+
 echo "=========================================="
 echo "🔍 本地代码质量检查"
 echo "=========================================="
@@ -38,7 +40,8 @@ fi
 # 安装依赖
 echo "📦 安装 Python 依赖..."
 pip install --quiet --upgrade pip
-pip install --quiet black
+# 与 ci-cd.yml 锁定同一版本，避免格式检查随版本漂移（VEW-12）
+pip install --quiet "black==26.5.1"
 pip install --quiet -r requirements.txt
 
 # 运行代码格式检查
@@ -46,7 +49,8 @@ echo "🎨 运行 Black 格式检查..."
 if black --check . 2>&1; then
     echo -e "${GREEN}✅ Black 检查通过${NC}"
 else
-    echo -e "${YELLOW}⚠️  建议运行 'black .' 格式化代码${NC}"
+    echo -e "${RED}❌ Black 检查未通过，请运行 'black .' 格式化代码${NC}"
+    FAILED=1
 fi
 
 cd ..
@@ -72,14 +76,28 @@ echo "🔍 运行 ESLint 检查..."
 if npm run lint; then
     echo -e "${GREEN}✅ ESLint 检查通过${NC}"
 else
-    echo -e "${YELLOW}⚠️  ESLint 检查有警告，但继续执行${NC}"
-    # 不退出，允许有警告
+    echo -e "${RED}❌ ESLint 检查未通过${NC}"
+    FAILED=1
+fi
+
+# 前端单元测试（与 ci-cd.yml 的 lint job 保持一致）
+echo "🧪 运行前端单元测试..."
+if npm run test; then
+    echo -e "${GREEN}✅ 前端单元测试通过${NC}"
+else
+    echo -e "${RED}❌ 前端单元测试未通过${NC}"
+    FAILED=1
 fi
 
 cd ..
 
 echo ""
 echo "=========================================="
+if [ "$FAILED" -ne 0 ]; then
+    echo -e "${RED}❌ 代码质量检查未通过，请修复后再推送${NC}"
+    echo "=========================================="
+    exit 1
+fi
 echo -e "${GREEN}✅ 所有代码质量检查通过！${NC}"
 echo "=========================================="
 echo ""
