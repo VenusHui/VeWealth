@@ -6,7 +6,11 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.core.config import settings
+from app.core.config import (
+    DEFAULT_MASTER_KEY,
+    DEFAULT_SECRET_KEY,
+    settings,
+)
 from app.core.database import init_db
 from app.core.logger import get_module_logger
 from app.routers import (
@@ -21,9 +25,27 @@ from app.routers import (
 from app.routers.scheduler import router as scheduler_router
 from app.services.scheduler import app_scheduler
 from app.services.backtest import backtest_job_manager
+from app.services.screener_service import screener_service
 
 # 获取logger
 logger = get_module_logger("main")
+
+
+def _validate_production_settings() -> None:
+    """生产环境禁止使用默认/空密钥启动，避免配置遗漏导致已知密钥上线。"""
+    if str(settings.ENV).lower() != "prod":
+        return
+    insecure = []
+    if not settings.SECRET_KEY or settings.SECRET_KEY == DEFAULT_SECRET_KEY:
+        insecure.append("SECRET_KEY")
+    if not settings.MASTER_KEY or settings.MASTER_KEY == DEFAULT_MASTER_KEY:
+        insecure.append("MASTER_KEY")
+    if insecure:
+        raise RuntimeError(
+            "生产环境(ENV=prod)检测到未配置的密钥: "
+            + ", ".join(insecure)
+            + "，请在 .prod.env 中设置强随机值后再启动"
+        )
 
 
 @asynccontextmanager
@@ -31,12 +53,16 @@ async def lifespan(app: FastAPI):
     """应用生命周期管理"""
     # 启动时执行
     try:
+        _validate_production_settings()
         logger.info("正在初始化数据库...")
         init_db()
         logger.info("数据库初始化完成")
 
         recovered_count = backtest_job_manager.recover_stale_jobs_on_startup()
         logger.info(f"回测任务重启恢复完成，处理数量: {recovered_count}")
+
+        screener_recovered = screener_service.recover_stale_jobs_on_startup()
+        logger.info(f"选股任务重启恢复完成，处理数量: {screener_recovered}")
 
         logger.info("正在启动定时任务调度器...")
         app_scheduler.start()

@@ -10,16 +10,30 @@ import { AppPage, MetricCard } from '../components/ui-shell'
 import { ScreenerConfigPanel } from './components/ScreenerConfigPanel'
 import {
   ScreenerResultsTable,
+  type ScreenerProgress,
   type ScreenerResult,
 } from './components/ScreenerResultsTable'
-import type { Strategy } from '../backtest/components/types'
+import type { Strategy, UniverseStats } from '../backtest/components/types'
+import { buildStrategyParams } from '../backtest/calc'
 
 const API_BASE_URL = getApiBaseUrl()
+
+const EMPTY_PROGRESS: ScreenerProgress = {
+  total: 0,
+  fetched: 0,
+  data_ok: 0,
+  data_failed: 0,
+  evaluated: 0,
+  signal_hits: 0,
+  rejected: 0,
+  stale_data_count: 0,
+  as_of_date: null,
+}
 
 interface ScanState {
   scan_id: string
   status: 'idle' | 'scanning' | 'completed' | 'failed'
-  progress: { total: number; scanned: number; hits: number }
+  progress: ScreenerProgress
   results: ScreenerResult[]
   error?: string | null
 }
@@ -32,15 +46,17 @@ export default function ScreenerPage() {
   const [strategies, setStrategies] = useState<Strategy[]>([])
   const [strategyId, setStrategyId] = useState('')
   const [strategyParams, setStrategyParams] = useState<Record<string, string>>({})
-  const [boardFilters, setBoardFilters] = useState<Array<'main' | 'gem' | 'star' | 'bse'>>(['main'])
+  // 「全市场」默认勾选全部板块，而非仅主板，避免文案与实际范围不一致。
+  const [boardFilters, setBoardFilters] = useState<Array<'main' | 'gem' | 'star' | 'bse'>>(['main', 'gem', 'star', 'bse'])
   const [excludeSt, setExcludeSt] = useState(true)
+  const [universeStats, setUniverseStats] = useState<UniverseStats | undefined>(undefined)
   const [error, setError] = useState('')
 
   // Scan state
   const [scan, setScan] = useState<ScanState>({
     scan_id: '',
     status: 'idle',
-    progress: { total: 0, scanned: 0, hits: 0 },
+    progress: EMPTY_PROGRESS,
     results: [],
   })
 
@@ -78,6 +94,11 @@ export default function ScreenerPage() {
       }
     }
     fetchStrategies()
+    // 提交前预检所需的股票池统计（板块数量/是否含 ST）。
+    axios
+      .get(`${API_BASE_URL}/api/backtest/universe/stats`, { headers: getAuthHeader() })
+      .then((resp) => setUniverseStats(resp.data?.data))
+      .catch(() => setUniverseStats(undefined))
   }, [mounted])
 
   // Sync param defaults when strategy changes
@@ -93,7 +114,10 @@ export default function ScreenerPage() {
   // Poll scan status
   useEffect(() => {
     if (scan.status !== 'scanning' || !scan.scan_id) return
+    let inFlight = false
     const timer = setInterval(async () => {
+      if (inFlight) return
+      inFlight = true
       try {
         const resp = await axios.get(
           `${API_BASE_URL}/api/screener/scans/${scan.scan_id}`,
@@ -103,12 +127,14 @@ export default function ScreenerPage() {
         setScan({
           scan_id: data.scan_id,
           status: data.status,
-          progress: data.progress || { total: 0, scanned: 0, hits: 0 },
+          progress: data.progress || EMPTY_PROGRESS,
           results: data.results || [],
           error: data.error,
         })
       } catch {
         // ignore polling errors
+      } finally {
+        inFlight = false
       }
     }, 2500)
     return () => clearInterval(timer)
@@ -124,15 +150,12 @@ export default function ScreenerPage() {
       setScan({
         scan_id: '',
         status: 'scanning',
-        progress: { total: 0, scanned: 0, hits: 0 },
+        progress: EMPTY_PROGRESS,
         results: [],
       })
 
-      const castParams: Record<string, unknown> = {}
-      Object.keys(strategyParams).forEach((k) => {
-        const val = strategyParams[k]
-        castParams[k] = /^-?\d+(\.\d+)?$/.test(val) ? Number(val) : val
-      })
+      // 与回测入口共用同一套序列化逻辑（schema 驱动的数值 cast），保证相同配置两入口产出一致的信号参数。
+      const castParams = buildStrategyParams(selectedStrategy, strategyParams, 'screener')
 
       const resp = await axios.post(
         `${API_BASE_URL}/api/screener/scan`,
@@ -149,7 +172,7 @@ export default function ScreenerPage() {
       setScan({
         scan_id: data.scan_id,
         status: data.status,
-        progress: data.progress || { total: 0, scanned: 0, hits: 0 },
+        progress: data.progress || EMPTY_PROGRESS,
         results: data.results || [],
         error: data.error,
       })
@@ -183,7 +206,7 @@ export default function ScreenerPage() {
           label="扫描标的"
           value={
             scan.status === 'scanning'
-              ? scan.progress.scanned.toLocaleString()
+              ? scan.progress.fetched.toLocaleString()
               : scan.progress.total.toLocaleString()
           }
           meta={scan.status === 'completed' ? '已完成扫描' : scan.status === 'scanning' ? '扫描中…' : '待扫描'}
@@ -191,10 +214,10 @@ export default function ScreenerPage() {
         />
         <MetricCard
           label="命中信号"
-          value={scan.progress.hits.toLocaleString()}
+          value={scan.progress.signal_hits.toLocaleString()}
           meta={
             scan.status === 'completed'
-              ? '当前触发买入信号'
+              ? `as-of ${scan.progress.as_of_date ?? '—'}`
               : scan.status === 'scanning'
                 ? '实时更新'
                 : '—'
@@ -212,6 +235,7 @@ export default function ScreenerPage() {
         strategyParams={strategyParams}
         boardFilters={boardFilters}
         excludeSt={excludeSt}
+        universeStats={universeStats}
         scanning={scan.status === 'scanning'}
         onStrategyChange={setStrategyId}
         onBoardFilterChange={(board, checked) => {

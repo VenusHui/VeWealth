@@ -2,17 +2,18 @@
 价格预警服务
 """
 
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, date
 from typing import List, Dict, Any, Optional
 from sqlalchemy.orm import Session
-from sqlalchemy import and_
+from sqlalchemy import and_, func
 import numpy as np
 from app.providers import get_data_provider
 from app.providers.astock_data import tencent_quote
 from app.models.user import User
 from app.models.watchlist import WatchList
-from app.models.stock_data import StockMinuteData
+from app.models.stock_data import DEFAULT_MINUTE_PERIOD, StockMinuteData
 from app.models.alert_history import AlertHistory
 from app.utils.data_processor import DataProcessor
 from app.services.wechat_service import wechat_service
@@ -20,6 +21,12 @@ from app.core.logger import get_module_logger
 
 # 获取logger
 logger = get_module_logger("alert_service")
+
+# GMM 拟合结果缓存：key=(stock_code, 最新 trade_time, 行数)，数据不变时跨轮次复用。
+# 告警每 5 分钟检查一轮，而在线分钟表按日采集，同一交易日内拟合结果可以复用。
+_fit_cache: Dict[tuple, Optional[dict]] = {}
+_fit_cache_lock = threading.Lock()
+_FIT_CACHE_MAX_SIZE = 256
 
 
 class AlertDirection:
@@ -70,6 +77,8 @@ class AlertService:
             .filter(
                 and_(
                     StockMinuteData.stock_code == watchlist_item.stock_code,
+                    # 表内可存多周期，读路径限定 1 分钟，避免不同粒度混入同一序列
+                    StockMinuteData.period == DEFAULT_MINUTE_PERIOD,
                     StockMinuteData.trade_date >= start_date,
                     StockMinuteData.trade_date <= end_date,
                 )
@@ -81,21 +90,7 @@ class AlertService:
         if not historical_data:
             return AlertCheckResult()
 
-        # 转换为字典列表
-        chart_data = [
-            {
-                "datetime": str(item.trade_time),
-                "price": item.close_price,
-                "volume": item.volume,
-                "open": item.open_price,
-                "high": item.high_price,
-                "low": item.low_price,
-            }
-            for item in historical_data
-        ]
-
-        # 进行GMM拟合
-        fit_result = self.data_processor.fit_gaussian_mixture(chart_data)
+        fit_result = self._fit_from_rows(watchlist_item.stock_code, historical_data)
 
         if not fit_result:
             return AlertCheckResult()
@@ -185,9 +180,42 @@ class AlertService:
         nearest = min(components, key=lambda c: abs(c["mean"] - current_price))
         return nearest["mean"]
 
+    def _fit_from_rows(
+        self, stock_code: str, historical_data: List[StockMinuteData]
+    ) -> Optional[dict]:
+        """按数据指纹缓存 GMM 拟合结果，避免每轮告警对同一份数据重复拟合。"""
+        if not historical_data:
+            return None
+        key = (stock_code, str(historical_data[-1].trade_time), len(historical_data))
+        with _fit_cache_lock:
+            if key in _fit_cache:
+                return _fit_cache[key]
+
+        chart_data = [
+            {
+                "datetime": str(item.trade_time),
+                "price": item.close_price,
+                "volume": item.volume,
+                "open": item.open_price,
+                "high": item.high_price,
+                "low": item.low_price,
+            }
+            for item in historical_data
+        ]
+        fit_result = self.data_processor.fit_gaussian_mixture(chart_data)
+
+        with _fit_cache_lock:
+            if len(_fit_cache) >= _FIT_CACHE_MAX_SIZE:
+                _fit_cache.clear()
+            _fit_cache[key] = fit_result
+        return fit_result
+
     def check_all_alerts(self) -> Dict[str, Any]:
         """
         检查所有用户的预警
+
+        批量获取用户与最新价格、复用 GMM 拟合结果，触发后再批量拉行情并统一提交，
+        避免按自选股数量放大 DB 查询与全市场行情抓取。
 
         Returns:
             检查结果统计
@@ -203,12 +231,21 @@ class AlertService:
         watchlist_items = (
             self.db.query(WatchList).filter(WatchList.alert_enabled == True).all()
         )
+        if not watchlist_items:
+            return results
 
+        # 批量获取用户，避免逐项查询（N+1）
+        user_ids = {item.user_id for item in watchlist_items}
+        users = {
+            user.id: user
+            for user in self.db.query(User).filter(User.id.in_(user_ids)).all()
+        }
+
+        pending: List[tuple[WatchList, User]] = []
         for item in watchlist_items:
             results["total_checks"] += 1
 
-            # 获取用户
-            user = self.db.query(User).filter(User.id == item.user_id).first()
+            user = users.get(item.user_id)
             if not user or not user.is_active:
                 continue
 
@@ -218,127 +255,173 @@ class AlertService:
                 if time_since_alert < timedelta(hours=1):
                     continue
 
+            pending.append((item, user))
+
+        if not pending:
+            return results
+
+        # 批量获取当前价格：今日分钟收盘价一次查出，缺失部分再统一拉一次实时行情
+        prices = self._get_current_prices([item.stock_code for item, _ in pending])
+
+        triggered: List[tuple[WatchList, User, float, AlertCheckResult]] = []
+        for item, user in pending:
             try:
-                # 获取当前价格
-                current_price = self._get_current_price(item.stock_code)
+                current_price = prices.get(item.stock_code)
                 if current_price is None:
                     continue
 
-                # 检查是否触发预警
                 result = self.check_stock_alert(user, item, current_price)
-
                 if result.direction:
                     results["alerts_triggered"] += 1
-                    direction_label = (
-                        "买入" if result.direction == AlertDirection.BUY else "卖出"
-                    )
-
-                    # 记录预警历史
-                    try:
-                        quotes = tencent_quote([item.stock_code])
-                        q = quotes.get(item.stock_code, {})
-                        alert_record = AlertHistory(
-                            user_id=user.id,
-                            stock_code=item.stock_code,
-                            stock_name=item.stock_name or q.get("name", ""),
-                            alert_threshold=item.alert_threshold
-                            or user.alert_threshold,
-                            current_price=current_price,
-                            change_pct=q.get("change_pct"),
-                            alert_direction=result.direction,
-                            density_value=result.density_value,
-                            peak_price=result.peak_price,
-                        )
-                        self.db.add(alert_record)
-                    except Exception:
-                        logger.warning(f"记录预警历史失败 {item.stock_code}")
-
-                    # 发送微信通知
-                    if user.wechat_openid:
-                        threshold = item.alert_threshold or user.alert_threshold
-                        peak_str = (
-                            f" (峰值 ¥{result.peak_price:.2f})"
-                            if result.peak_price is not None
-                            else ""
-                        )
-                        density_str = (
-                            f"密度 {(result.density_value * 100):.0f}%/{threshold*100:.0f}%"
-                            if result.density_value is not None
-                            else ""
-                        )
-                        alert_reason = (
-                            f"{direction_label}信号 | "
-                            f"当前价格 ¥{current_price:.2f} | "
-                            f"{density_str}{peak_str}"
-                        )
-
-                        sent = wechat_service.send_price_alert(
-                            openid=user.wechat_openid,
-                            stock_code=item.stock_code,
-                            stock_name=item.stock_name or item.stock_code,
-                            current_price=current_price,
-                            alert_reason=alert_reason,
-                            alert_direction=result.direction,
-                        )
-
-                        if sent:
-                            results["alerts_sent"] += 1
-
-                        results["details"].append(
-                            {
-                                "user_id": user.id,
-                                "stock_code": item.stock_code,
-                                "current_price": current_price,
-                                "alert_sent": sent,
-                                "direction": result.direction,
-                            }
-                        )
-
-                    # 更新最后预警时间（无论微信是否发送成功）
-                    item.last_alerted_at = datetime.utcnow()
-                    self.db.commit()
-
+                    triggered.append((item, user, current_price, result))
             except Exception as e:
                 logger.error(f"检查预警失败 {item.stock_code}: {str(e)}", exc_info=True)
                 continue
 
+        if not triggered:
+            return results
+
+        # 仅对触发预警的标的批量拉一次腾讯行情（用于名称/涨跌幅）
+        trigger_codes = list({item.stock_code for item, *_ in triggered})
+        try:
+            quotes = tencent_quote(trigger_codes)
+        except Exception:
+            quotes = {}
+
+        now = datetime.utcnow()
+        for item, user, current_price, result in triggered:
+            try:
+                direction_label = (
+                    "买入" if result.direction == AlertDirection.BUY else "卖出"
+                )
+                q = quotes.get(item.stock_code, {})
+
+                # 记录预警历史
+                try:
+                    alert_record = AlertHistory(
+                        user_id=user.id,
+                        stock_code=item.stock_code,
+                        stock_name=item.stock_name or q.get("name", ""),
+                        alert_threshold=item.alert_threshold or user.alert_threshold,
+                        current_price=current_price,
+                        change_pct=q.get("change_pct"),
+                        alert_direction=result.direction,
+                        density_value=result.density_value,
+                        peak_price=result.peak_price,
+                    )
+                    self.db.add(alert_record)
+                except Exception:
+                    logger.warning(f"记录预警历史失败 {item.stock_code}")
+
+                # 发送微信通知
+                if user.wechat_openid:
+                    threshold = item.alert_threshold or user.alert_threshold
+                    peak_str = (
+                        f" (峰值 ¥{result.peak_price:.2f})"
+                        if result.peak_price is not None
+                        else ""
+                    )
+                    density_str = (
+                        f"密度 {(result.density_value * 100):.0f}%/{threshold*100:.0f}%"
+                        if result.density_value is not None
+                        else ""
+                    )
+                    alert_reason = (
+                        f"{direction_label}信号 | "
+                        f"当前价格 ¥{current_price:.2f} | "
+                        f"{density_str}{peak_str}"
+                    )
+
+                    sent = wechat_service.send_price_alert(
+                        openid=user.wechat_openid,
+                        stock_code=item.stock_code,
+                        stock_name=item.stock_name or item.stock_code,
+                        current_price=current_price,
+                        alert_reason=alert_reason,
+                        alert_direction=result.direction,
+                    )
+
+                    if sent:
+                        results["alerts_sent"] += 1
+
+                    results["details"].append(
+                        {
+                            "user_id": user.id,
+                            "stock_code": item.stock_code,
+                            "current_price": current_price,
+                            "alert_sent": sent,
+                            "direction": result.direction,
+                        }
+                    )
+
+                # 更新最后预警时间（无论微信是否发送成功）
+                item.last_alerted_at = now
+            except Exception as e:
+                logger.error(
+                    f"处理预警结果失败 {item.stock_code}: {str(e)}", exc_info=True
+                )
+                continue
+
+        try:
+            self.db.commit()
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"提交预警结果失败: {str(e)}", exc_info=True)
+
         return results
 
-    def _get_current_price(self, stock_code: str) -> float:
-        """
-        获取股票当前价格
+    def _get_current_prices(self, stock_codes: List[str]) -> Dict[str, float]:
+        """批量获取当前价格：优先今日最新分钟收盘价，缺失标的统一补拉一次实时行情。"""
+        codes = list(dict.fromkeys(stock_codes))
+        if not codes:
+            return {}
 
-        Args:
-            stock_code: 股票代码
-
-        Returns:
-            当前价格，获取失败返回None
-        """
+        prices: Dict[str, float] = {}
+        today = date.today()
         try:
-            # 先尝试从数据库获取最新数据
-            latest_data = (
-                self.db.query(StockMinuteData)
-                .filter(StockMinuteData.stock_code == stock_code)
-                .order_by(StockMinuteData.trade_time.desc())
-                .first()
+            latest_subq = (
+                self.db.query(
+                    StockMinuteData.stock_code.label("stock_code"),
+                    func.max(StockMinuteData.trade_time).label("max_trade_time"),
+                )
+                .filter(
+                    StockMinuteData.stock_code.in_(codes),
+                    StockMinuteData.period == DEFAULT_MINUTE_PERIOD,
+                    StockMinuteData.trade_date == today,
+                )
+                .group_by(StockMinuteData.stock_code)
+                .subquery()
             )
-
-            if latest_data:
-                # 如果是今天的数据，直接使用
-                if latest_data.trade_date == date.today():
-                    return latest_data.close_price
-
-            # 否则从数据源实时获取
-            df = get_data_provider().fetch_realtime_data()
-            if df is None or df.empty:
-                return None
-            stock_data = df[df["code"] == stock_code]
-
-            if not stock_data.empty:
-                return float(stock_data.iloc[0]["price"])
-
-            return None
-
+            rows = (
+                self.db.query(StockMinuteData.stock_code, StockMinuteData.close_price)
+                .join(
+                    latest_subq,
+                    and_(
+                        StockMinuteData.stock_code == latest_subq.c.stock_code,
+                        StockMinuteData.trade_time == latest_subq.c.max_trade_time,
+                        StockMinuteData.period == DEFAULT_MINUTE_PERIOD,
+                        StockMinuteData.trade_date == today,
+                    ),
+                )
+                .all()
+            )
+            prices = {str(code): float(price) for code, price in rows}
         except Exception as e:
-            logger.error(f"获取价格失败 {stock_code}: {str(e)}", exc_info=True)
-            return None
+            logger.error(f"批量获取分钟最新价失败: {str(e)}", exc_info=True)
+
+        missing = [code for code in codes if code not in prices]
+        if missing:
+            try:
+                df = get_data_provider().fetch_realtime_data()
+                if df is not None and not df.empty and "code" in df.columns:
+                    sub = df[df["code"].isin(missing)]
+                    for _, row in sub.iterrows():
+                        prices[str(row["code"])] = float(row["price"])
+            except Exception as e:
+                logger.error(f"批量获取实时行情失败: {str(e)}", exc_info=True)
+
+        return prices
+
+    def _get_current_price(self, stock_code: str) -> Optional[float]:
+        """获取单只股票当前价格（兼容单标的调用，内部走批量实现）。"""
+        return self._get_current_prices([stock_code]).get(stock_code)

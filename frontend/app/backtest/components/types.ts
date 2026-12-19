@@ -5,18 +5,36 @@ export const BOARD_LABELS: Record<'main' | 'gem' | 'star' | 'bse', string> = {
   bse: '北交所',
 }
 
+export type StrategyParamField = {
+  key: string
+  label: string
+  type: string
+  default?: number | string
+  min?: number
+  max?: number
+  /** 可选项（枚举参数），backend 契约 VEW-24 起提供。 */
+  options?: string[]
+  /** 展示分组（signal / portfolio），backend 未提供时前端按 key 兜底分类。 */
+  group?: string
+  /** 数值单位（如 日 / % / 0~1），用于表单中文帮助。 */
+  unit?: string
+  /** 参数说明文案，用于表单帮助。 */
+  help?: string
+}
+
 export type Strategy = {
   strategy_id: string
   name: string
   description: string
-  param_schema: Array<{
-    key: string
-    label: string
-    type: string
-    default?: number | string
-    min?: number
-    max?: number
-  }>
+  param_schema: StrategyParamField[]
+  usable: boolean
+  unusable_reasons: string[]
+  supported_modes: string[]
+  min_history_bars?: number
+  signal_timestamp?: string
+  score_definition?: string
+  score_range?: [number, number] | null
+  exit_rule?: string
 }
 
 export type RunItem = {
@@ -44,12 +62,76 @@ export type JobItem = {
   name?: string
   status: string
   progress_pct?: number
+  /* 任务可解释性字段（VEW-29）：阶段 / 进度 / ETA / 错误，用于任务卡 */
+  total_symbols?: number
+  processed_symbols?: number
+  eta_seconds?: number | null
+  stage?: string
+  error?: string | null
   created_at?: string
+  updated_at?: string
+}
+
+export type Diagnostics = {
+  universe_size?: number
+  data_available_count?: number
+  data_empty_count?: number
+  candidate_count?: number
+  ranked_count?: number
+  selected_count?: number
+  ordered_count?: number
+  event_count?: number
+  policy_profile?: string
+  effective_universe_filter?: Record<string, unknown>
+  data_provenance?: {
+    source_counts?: Record<string, number>
+    gap_count?: number
+    failure_count?: number
+    empty_count?: number
+    degraded?: boolean
+  }
 }
 
 export type BacktestOverview = {
+  run_id?: number
+  name?: string
+  status?: string
+  strategy_id?: string
+  start_date?: string
+  end_date?: string
+  benchmark?: string | null
+  initial_cash?: number
   summary?: Record<string, unknown>
+  diagnostics?: Diagnostics | null
   equity_curve?: Array<{ datetime: string; equity: number }>
+  warnings?: string[]
+  created_at?: string
+}
+
+export type ObservabilityActiveJob = JobItem & { strategy_id?: string }
+
+export type ObservabilityScanRun = {
+  run_id: number
+  name?: string
+  strategy_id?: string
+  status?: string
+  start_date?: string
+  end_date?: string
+  summary?: Record<string, unknown>
+  diagnostics?: Diagnostics | null
+  warnings?: string[]
+  created_at?: string
+}
+
+export type BacktestObservability = {
+  generated_at?: string
+  universe?: UniverseStats
+  active_jobs?: ObservabilityActiveJob[]
+  recent_scan_runs?: ObservabilityScanRun[]
+  counters?: {
+    jobs?: Record<string, number>
+    runs?: { total?: number; recent_scan_count?: number }
+  }
 }
 
 export type TradeRow = {
@@ -140,6 +222,42 @@ export type BacktestFacts = {
 }
 
 export type StrategyConfig = Record<string, unknown>
+
+/** 成交成本配置，字段与 backend `CostConfig` 契约一一对应。 */
+export type CostConfig = {
+  commission_rate: number
+  min_commission: number
+  stamp_tax_rate: number
+  slippage_rate: number
+}
+
+export const DEFAULT_COST_CONFIG: CostConfig = {
+  commission_rate: 0.0003,
+  min_commission: 5,
+  stamp_tax_rate: 0.001,
+  slippage_rate: 0.0005,
+}
+
+export type BoardKey = 'main' | 'gem' | 'star' | 'bse'
+
+/** `/api/backtest/universe/stats` 返回的股票池统计，用于提交前预估扫描数量。 */
+export type UniverseStats = {
+  total_active?: number
+  st_active?: number
+  non_st_active?: number
+  by_board?: Record<BoardKey, number>
+  by_board_exclude_st?: Record<BoardKey, number>
+  defaults?: { boards?: BoardKey[]; exclude_st?: boolean }
+}
+
+export type BenchmarkOption = { label: string; value: string }
+
+export const BENCHMARK_OPTIONS: BenchmarkOption[] = [
+  { label: '上证综指', value: '000001.SH' },
+  { label: '深证成指', value: '399001.SZ' },
+  { label: '创业板指', value: '399006.SZ' },
+  { label: '沪深300', value: '000300.SH' },
+]
 
 export type BacktestResult = {
   run_id?: number

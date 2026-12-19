@@ -107,6 +107,20 @@ ENV=prod docker-compose up -d --build               # Production
 - **Frontend lint**: Next.js ESLint defaults; existing code uses 2-space indent and single quotes
 - **A-share colors**: Red = price up, green = price down (reverse of Western convention)
 
+## Branch & Release Flow
+
+Three-tier flow (enforced by CI triggers in `.github/workflows/ci-cd.yml`):
+
+1. `feature/*`, `fix/*`, `agent/*` → PR to `dev/vX.Y.Z` (full CI: Black, ESLint, frontend vitest, backend pytest, Secret Scan, Docker build)
+2. `dev/vX.Y.Z` → PR to `release/vX.Y.Z-main-deploy` (release candidate; full CI)
+3. `release/vX.Y.Z-main-deploy` → PR to `main` (merge to `main` auto-deploys production via SSH + health checks)
+4. Tag the release on `main` (e.g. `v2.0.0`) after production verification
+
+Rules:
+- Pushes to `dev/**` and `release/**` run CI only; only `push` to `main` auto-deploys.
+- Deploys are serialized through the `production-deploy` concurrency group; `manual-deploy.yml` is restricted to `main` / `release/*`.
+- Local lint parity: `./.github/scripts/local-lint.sh` (Black pinned to CI version + ESLint + frontend unit tests).
+
 ## Deployment Checklist
 
 This machine IS the production server (IP `124.221.239.27`). Docker containers serve traffic directly on ports 3000 (frontend) and 8001 (backend). The `.env` file at the repo root sets `ENV=prod` so the backend loads `backend/settings/.prod.env`.
@@ -145,16 +159,17 @@ When adding a new frontend origin (different port, new domain, etc.), always che
 
 The `Settings` class in `backend/app/core/config.py` uses Pydantic v2 with `extra = "ignore"` — unknown env keys are silently dropped. If you add a key to `.prod.env` (or `.local.env`), you MUST also add a corresponding field to the `Settings` class, or the value will be ignored. Conversely, if you add a field to `Settings`, ensure the env files have a matching entry if the default isn't right for production.
 
-### Standard redeploy
+### Standard release / redeploy
+
+Preferred path (canonical): merge the release PR into `main`; the `CI/CD Pipeline` workflow runs all checks and then auto-deploys production via SSH (including backend/frontend health checks).
 
 ```bash
 git add <changed-files>
 git commit -m "type(scope): description"
 git push origin <current-branch>
-docker-compose up -d --build
 ```
 
-This machine is the production server, so `docker-compose up -d --build` deploys live. Do this after every batch of changes without waiting for the user to ask.
+For an emergency hotfix on the production host, `docker-compose up -d --build` deploys live — but never run it concurrently with a GitHub Actions deployment (both use `production-deploy` serialization only inside Actions; local manual builds can still race with an in-flight SSH deploy). Check that no deployment run is active first.
 
 ### Verify deployment
 

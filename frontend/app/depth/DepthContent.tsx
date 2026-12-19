@@ -1,10 +1,10 @@
 'use client'
 
 import { useMemo, useState, useEffect, useRef, useCallback } from 'react'
+import dynamic from 'next/dynamic'
 import { useRouter, useSearchParams } from 'next/navigation'
 import axios from 'axios'
 import { Alert, Button, Input, Select, Spin } from 'antd'
-import DepthChart from '../components/DepthChart'
 import DepthToolbar from '../components/DepthToolbar'
 import DepthStatistics from '../components/DepthStatistics'
 import { AppPage, EmptyState, InfoPill, MetricCard, SurfaceCard } from '../components/ui-shell'
@@ -19,6 +19,8 @@ import type {
 
 const RECENT_SYMBOLS_KEY = 'vewealth_recent_symbols'
 const MAX_RECENT = 5
+const DEPTH_REQUEST_TIMEOUT_MS = 15_000
+const CYQ_REQUEST_TIMEOUT_MS = 12_000
 
 interface StockSearchResult {
   code: string
@@ -59,6 +61,15 @@ interface TencentQuote {
   vol_ratio: number
   pe_static: number
 }
+
+const DepthChart = dynamic(() => import('../components/DepthChart'), {
+  ssr: false,
+  loading: () => (
+    <div className="flex h-[520px] items-center justify-center">
+      <Spin tip="图表加载中..." />
+    </div>
+  ),
+})
 
 const API_BASE_URL = getApiBaseUrl()
 
@@ -105,6 +116,11 @@ export default function DepthContent() {
   const [hasMore, setHasMore] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
   const loadingMoreRef = useRef(false)
+  const depthRequestRef = useRef<AbortController | null>(null)
+  const cyqRequestRef = useRef<AbortController | null>(null)
+  const loadMoreRequestRef = useRef<AbortController | null>(null)
+  const [cyqLoading, setCyqLoading] = useState(false)
+  const [cyqError, setCyqError] = useState('')
 
   // Toolbar state
   const [period, setPeriod] = useState('daily')
@@ -265,6 +281,10 @@ export default function DepthContent() {
       setError('股票代码格式错误，应为 6 位数字')
       return
     }
+    depthRequestRef.current?.abort()
+    const controller = new AbortController()
+    depthRequestRef.current = controller
+
     try {
       setLoading(true)
       setError('')
@@ -278,15 +298,22 @@ export default function DepthContent() {
           start_date: '',
           end_date: '',
           adjust,
+          include_cyq: false,
         },
+        signal: controller.signal,
+        timeout: DEPTH_REQUEST_TIMEOUT_MS,
       })
 
       if (response.data.success) {
-        setKlines(response.data.klines || [])
+        const nextKlines = response.data.klines || []
+        setKlines(nextKlines)
         setVolumeProfile(response.data.volume_profile || null)
-        setCyqInfo(response.data.cyq_info || null)
         setStockInfo(response.data.stock_info || null)
         setTencentQuote(response.data.tencent_quote || null)
+
+        if (nextKlines.length === 0) {
+          setError('当前数据源暂未返回 K 线，请稍后重试或切换周期')
+        }
 
         const name = response.data.tencent_quote?.name || response.data.stock_info?.name || ''
         if (name) {
@@ -297,24 +324,82 @@ export default function DepthContent() {
         setError('获取数据失败')
       }
     } catch (err: unknown) {
-      if (axios.isAxiosError(err)) {
+      if (axios.isCancel(err)) return
+      if (axios.isAxiosError(err) && err.code === 'ECONNABORTED') {
+        setError('深度数据源响应超时，请稍后重试')
+      } else if (axios.isAxiosError(err)) {
         setError(err.response?.data?.detail || '获取数据失败')
       } else {
         setError('获取数据失败')
       }
       setKlines([])
       setVolumeProfile(null)
-      setCyqInfo(null)
     } finally {
-      setLoading(false)
+      if (depthRequestRef.current === controller) {
+        depthRequestRef.current = null
+        setLoading(false)
+      }
     }
   }, [stockCode, adjust, saveRecentSymbol])
+
+  // CYQ has its own slower upstream chain. Load it only when the overlay is
+  // requested so a failed CYQ provider cannot hold up the core K-line chart.
+  useEffect(() => {
+    cyqRequestRef.current?.abort()
+    setCyqError('')
+
+    if (!showCYQ || !/^\d{6}$/.test(stockCode.trim())) {
+      cyqRequestRef.current = null
+      setCyqInfo(null)
+      setCyqLoading(false)
+      return
+    }
+
+    const controller = new AbortController()
+    cyqRequestRef.current = controller
+    setCyqInfo(null)
+    setCyqLoading(true)
+
+    axios
+      .get(`${API_BASE_URL}/api/stock/cyq`, {
+        params: { symbol: stockCode.trim(), adjust },
+        signal: controller.signal,
+        timeout: CYQ_REQUEST_TIMEOUT_MS,
+      })
+      .then((response) => {
+        if (response.data.success) setCyqInfo(response.data.cyq_info || null)
+      })
+      .catch((err: unknown) => {
+        if (axios.isCancel(err)) return
+        if (axios.isAxiosError(err) && err.code === 'ECONNABORTED') {
+          setCyqError('筹码数据源响应超时，K 线图不受影响')
+        } else {
+          setCyqError('筹码数据暂不可用，K 线图不受影响')
+        }
+      })
+      .finally(() => {
+        if (cyqRequestRef.current === controller) {
+          cyqRequestRef.current = null
+          setCyqLoading(false)
+        }
+      })
+
+    return () => controller.abort()
+  }, [showCYQ, stockCode, adjust])
+
+  useEffect(() => () => {
+    depthRequestRef.current?.abort()
+    cyqRequestRef.current?.abort()
+    loadMoreRequestRef.current?.abort()
+  }, [])
 
   // Load more historical data when scrolling left.
   // Uses a ref for the loading guard to prevent race conditions from
   // rapid scroll events firing before React commits the state update.
   const loadMore = useCallback(async () => {
     if (loadingMoreRef.current || !hasMore || !stockCode.trim()) return
+    const controller = new AbortController()
+    loadMoreRequestRef.current = controller
     loadingMoreRef.current = true
     setLoadingMore(true)
     try {
@@ -329,6 +414,8 @@ export default function DepthContent() {
           offset: newOffset,
           count: 500,
         },
+        signal: controller.signal,
+        timeout: DEPTH_REQUEST_TIMEOUT_MS,
       })
       const newKlines = response.data.klines || []
       if (newKlines.length < 500) setHasMore(false)
@@ -336,11 +423,15 @@ export default function DepthContent() {
         setKlines((prev) => [...newKlines, ...prev])
         setTotalOffset(newOffset)
       }
-    } catch {
+    } catch (err: unknown) {
+      if (axios.isCancel(err)) return
       // silently fail for loadMore
     } finally {
-      loadingMoreRef.current = false
-      setLoadingMore(false)
+      if (loadMoreRequestRef.current === controller) {
+        loadMoreRequestRef.current = null
+        loadingMoreRef.current = false
+        setLoadingMore(false)
+      }
     }
   }, [hasMore, stockCode, totalOffset, adjust])
 
@@ -352,6 +443,10 @@ export default function DepthContent() {
 
   // Auto-fetch when toolbar params change (if stock is selected)
   useEffect(() => {
+    loadMoreRequestRef.current?.abort()
+    loadMoreRequestRef.current = null
+    loadingMoreRef.current = false
+    setLoadingMore(false)
     setTotalOffset(0)
     setHasMore(true)
     if (stockCode.trim()) {
@@ -463,16 +558,16 @@ export default function DepthContent() {
 
   return (
     <AppPage>
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[380px_1fr]">
+      <div className="ve-grid-fixed grid grid-cols-1 gap-4 xl:grid-cols-[380px_1fr]">
         {/* Left sidebar: search + toolbar + summary */}
-        <div className="space-y-4">
+        <div className="ve-scroll-col space-y-4">
           <SurfaceCard title="股票选择与参数">
             <div className="space-y-4">
               <div>
                 <label className="ve-field-label">
                   {stockName && stockCode ? `${stockName}（${stockCode}）` : '搜索股票'}
                 </label>
-                <div className="flex gap-2">
+                <div className="flex flex-col gap-2 sm:flex-row">
                   <Input
                     id="depth-search-input"
                     value={searchKeyword}
@@ -481,24 +576,26 @@ export default function DepthContent() {
                     placeholder={stockCode || '输入代码或名称，如：贵州茅台 / 600519'}
                     className="flex-1"
                   />
-                  <Button onClick={handleUnifiedInput} loading={searchLoading || loading}>
-                    查询
-                  </Button>
-                  {watchlistStocks.length > 0 && (
-                    <Select
-                      className="w-28"
-                      value={undefined}
-                      placeholder="自选股"
-                      onChange={(code) => {
-                        const selected = watchlistStocks.find((s) => s.code === code)
-                        if (selected) handleQuickSwitch(selected.code, selected.name)
-                      }}
-                      options={watchlistStocks.map((s) => ({
-                        value: s.code,
-                        label: s.name || s.code,
-                      }))}
-                    />
-                  )}
+                  <div className="flex gap-2">
+                    <Button onClick={handleUnifiedInput} loading={searchLoading || loading}>
+                      查询
+                    </Button>
+                    {watchlistStocks.length > 0 && (
+                      <Select
+                        className="w-28"
+                        value={undefined}
+                        placeholder="自选股"
+                        onChange={(code) => {
+                          const selected = watchlistStocks.find((s) => s.code === code)
+                          if (selected) handleQuickSwitch(selected.code, selected.name)
+                        }}
+                        options={watchlistStocks.map((s) => ({
+                          value: s.code,
+                          label: s.name || s.code,
+                        }))}
+                      />
+                    )}
+                  </div>
                 </div>
 
                 {recentSymbols.length > 0 && (
@@ -509,7 +606,7 @@ export default function DepthContent() {
                         key={s.code}
                         type="button"
                         onClick={() => handleQuickSwitch(s.code, s.name)}
-                        className="ve-info-pill cursor-pointer hover:bg-[rgba(15,118,110,0.08)] transition-colors"
+                        className="ve-info-pill cursor-pointer hover:bg-[var(--brand-soft)] transition-colors"
                       >
                         {s.name || s.code}
                       </button>
@@ -519,7 +616,7 @@ export default function DepthContent() {
               </div>
 
               {showSearchResults && (
-                <div className="rounded-[24px] border border-[var(--border-subtle)] bg-[rgba(255,255,255,0.78)] p-3">
+                <div className="rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--panel)] p-3">
                   <div className="mb-2 text-xs font-semibold uppercase tracking-[0.16em] text-[var(--text-dim)]">候选结果</div>
                   <div className="space-y-2">
                     {searchResults.length > 0 ? (
@@ -528,7 +625,7 @@ export default function DepthContent() {
                           key={stock.code}
                           type="button"
                           onClick={() => handleSelectStock(stock)}
-                          className="flex w-full items-center justify-between rounded-2xl border border-transparent bg-[rgba(248,250,252,0.88)] px-4 py-3 text-left transition hover:border-[var(--brand-line)] hover:bg-white"
+                          className="flex w-full items-center justify-between rounded-[var(--radius-control)] border border-transparent bg-[var(--surface-subtle)] px-4 py-3 text-left transition hover:border-[var(--brand-line)] hover:bg-white"
                         >
                           <div>
                             <div className="font-medium text-[var(--text-strong)]">{stock.name}</div>
@@ -538,7 +635,7 @@ export default function DepthContent() {
                         </button>
                       ))
                     ) : (
-                      <div className="rounded-2xl border border-dashed border-[var(--border)] px-4 py-6 text-sm text-[var(--text-dim)]">
+                      <div className="rounded-[var(--radius-card)] border border-dashed border-[var(--border)] px-4 py-6 text-sm text-[var(--text-dim)]">
                         未找到相关股票
                       </div>
                     )}
@@ -562,6 +659,8 @@ export default function DepthContent() {
               />
 
               {error && <Alert type="error" showIcon message={error} />}
+              {showCYQ && cyqLoading && <Alert type="info" showIcon message="正在加载筹码数据，K 线图可继续使用" />}
+              {showCYQ && cyqError && <Alert type="warning" showIcon message={cyqError} />}
             </div>
           </SurfaceCard>
 
@@ -573,7 +672,7 @@ export default function DepthContent() {
         </div>
 
         {/* Right: chart + statistics */}
-        <div className="space-y-4 min-w-0">
+        <div className="ve-scroll-col space-y-4 min-w-0">
           {klines.length > 0 ? (
         <SurfaceCard
           title={
@@ -610,12 +709,12 @@ export default function DepthContent() {
         </SurfaceCard>
       ) : loading ? (
         <SurfaceCard title="深度数据图表" description="正在加载数据...">
-          <div className="animate-pulse space-y-3">
-            <div className="h-[420px] rounded-2xl bg-slate-200/70" />
+          <div className="space-y-3">
+            <div className="ve-skeleton h-[420px] rounded-2xl" />
             <div className="flex gap-3">
-              <div className="h-10 w-24 rounded-xl bg-slate-200/70" />
-              <div className="h-10 w-20 rounded-xl bg-slate-200/70" />
-              <div className="h-10 w-28 rounded-xl bg-slate-200/70" />
+              <div className="ve-skeleton h-10 w-24" />
+              <div className="ve-skeleton h-10 w-20" />
+              <div className="ve-skeleton h-10 w-28" />
             </div>
           </div>
         </SurfaceCard>
@@ -682,9 +781,9 @@ export default function DepthContent() {
                 <div>
                   <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-[var(--text-dim)]">涨停 / 跌停</div>
                   <div className="text-sm">
-                    <span className="font-medium text-red-500">{tencentQuote.limit_up.toFixed(2)}</span>
+                    <span className="font-medium text-[var(--up)]">{tencentQuote.limit_up.toFixed(2)}</span>
                     {' / '}
-                    <span className="font-medium text-green-500">{tencentQuote.limit_down.toFixed(2)}</span>
+                    <span className="font-medium text-[var(--down)]">{tencentQuote.limit_down.toFixed(2)}</span>
                   </div>
                 </div>
                 <div>

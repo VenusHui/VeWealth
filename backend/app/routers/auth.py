@@ -30,7 +30,7 @@ router = APIRouter(prefix="/auth", tags=["认证"])
 
 
 @router.post("/register", response_model=RegisterResponse)
-async def register(request: RegisterRequest, db: Session = Depends(get_db)):
+def register(request: RegisterRequest, db: Session = Depends(get_db)):
     """
     用户注册
 
@@ -73,7 +73,7 @@ async def register(request: RegisterRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/login", response_model=TokenResponse)
-async def login(request: LoginRequest, db: Session = Depends(get_db)):
+def login(request: LoginRequest, db: Session = Depends(get_db)):
     """
     用户登录
 
@@ -114,7 +114,7 @@ async def login(request: LoginRequest, db: Session = Depends(get_db)):
 
 
 @router.get("/me", response_model=UserInfo)
-async def get_current_user_info(current_user: User = Depends(get_current_active_user)):
+def get_current_user_info(current_user: User = Depends(get_current_active_user)):
     """
     获取当前用户信息
     """
@@ -122,7 +122,7 @@ async def get_current_user_info(current_user: User = Depends(get_current_active_
 
 
 @router.put("/me", response_model=UserInfo)
-async def update_current_user(
+def update_current_user(
     request: UpdateUserRequest,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),

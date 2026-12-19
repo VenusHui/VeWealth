@@ -15,7 +15,7 @@ router = APIRouter(prefix="/alerts", tags=["预警历史"])
 
 
 @router.get("", response_model=AlertHistoryResponse)
-async def get_alert_history(
+def get_alert_history(
     limit: int = Query(20, ge=1, le=200, description="每页条数"),
     offset: int = Query(0, ge=0, description="偏移量"),
     direction: Optional[str] = Query(None, description="按方向筛选: buy / sell"),

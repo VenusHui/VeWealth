@@ -182,7 +182,7 @@ GET /api/stock/data?symbol=000001&start_date=2024-01-01&end_date=2024-01-31&peri
 
 ```python
 APP_NAME = "VeWealth A股股票平台API"
-APP_VERSION = "1.2.0"
+APP_VERSION = "2.0.0"
 HOST = "0.0.0.0"
 PORT = 8001
 CORS_ORIGINS = ["http://localhost:3000"]
