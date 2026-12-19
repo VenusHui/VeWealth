@@ -114,7 +114,7 @@ Three-tier flow (enforced by CI triggers in `.github/workflows/ci-cd.yml`):
 1. `feature/*`, `fix/*`, `agent/*` → PR to `dev/vX.Y.Z` (full CI: Black, ESLint, frontend vitest, backend pytest, Secret Scan, Docker build)
 2. `dev/vX.Y.Z` → PR to `release/vX.Y.Z-main-deploy` (release candidate; full CI)
 3. `release/vX.Y.Z-main-deploy` → PR to `main` (merge to `main` auto-deploys production via SSH + health checks)
-4. Tag the release on `main` (e.g. `v1.3.0`) after production verification
+4. Tag the release on `main` (e.g. `v2.0.0`) after production verification
 
 Rules:
 - Pushes to `dev/**` and `release/**` run CI only; only `push` to `main` auto-deploys.
