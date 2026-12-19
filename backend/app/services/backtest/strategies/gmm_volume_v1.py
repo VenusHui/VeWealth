@@ -237,6 +237,8 @@ class GMMVolumeV1Strategy(BaseStrategy, BaseStrategyV2):
                 result = _scan_range(0, total, lookback, threshold, max_comp, refit_int)
             finally:
                 _set_shared_data([])
+            if not result:
+                return pd.DataFrame(columns=cols)
             return pd.DataFrame(result)
 
         # Multi-process via multiprocessing.Pool with fork.
@@ -275,6 +277,8 @@ class GMMVolumeV1Strategy(BaseStrategy, BaseStrategyV2):
                 except Exception:
                     _logger.exception("GMM worker chunk failed")
 
+        if not all_candidates:
+            return pd.DataFrame(columns=cols)
         return pd.DataFrame(all_candidates)
 
 

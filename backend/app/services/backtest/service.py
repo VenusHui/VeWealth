@@ -660,6 +660,8 @@ class BacktestService:
                 warnings.append(f"{symbol}: 获取行情失败({exc})，已跳过")
                 data_empty_count += 1
                 provenance_failure_count += 1
+                if len(empty_symbols_preview) < 30:
+                    empty_symbols_preview.append(symbol)
                 continue
             if df is None or df.empty:
                 data_empty_count += 1
@@ -696,7 +698,11 @@ class BacktestService:
             work = df.copy().reset_index(drop=True)
             work["symbol"] = symbol
             market_data_map[symbol] = work
-            candidates = strategy.generate_candidates(work, params)
+            try:
+                candidates = strategy.generate_candidates(work, params)
+            except Exception as exc:
+                warnings.append(f"{symbol}: 策略生成候选失败({exc})，已跳过")
+                continue
             if candidates is None or candidates.empty:
                 continue
             required_candidate_cols = {"trade_date", "symbol"}

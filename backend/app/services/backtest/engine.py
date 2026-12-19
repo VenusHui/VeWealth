@@ -332,6 +332,9 @@ def run_portfolio(
                 previous_close, symbol, trade_date, rules.get(symbol)
             )
             deal_price = min(cost_model.apply_buy_slippage(raw_open), upper_limit)
+            if deal_price <= 0:
+                warnings.append(f"{symbol} {trade_date.date()}: 买入开盘价异常，未成交")
+                continue
             qty = _max_affordable_quantity(
                 cash, exposure_budget, deal_price, cost_model, lot_size
             )
