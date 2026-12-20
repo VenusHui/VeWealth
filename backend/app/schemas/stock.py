@@ -2,7 +2,7 @@
 股票相关的数据模型
 """
 
-from typing import List, Optional
+from typing import Any, List, Optional
 from pydantic import BaseModel, Field
 
 
@@ -19,6 +19,36 @@ class StockSearchResponse(BaseModel):
 
     success: bool = True
     results: List[StockSearchResult]
+
+
+class StudyParamSpec(BaseModel):
+    """指标参数定义"""
+
+    key: str
+    label: str
+    type: str
+    default: Any = None
+    min: Optional[float] = None
+    max: Optional[float] = None
+    step: Optional[float] = None
+
+
+class StudySpec(BaseModel):
+    """指标/Study 定义"""
+
+    id: str
+    label: str
+    description: str = ""
+    pane: str = "main"
+    params: List[StudyParamSpec] = Field(default_factory=list)
+
+
+class StudySpecsResponse(BaseModel):
+    """指标注册表响应"""
+
+    success: bool = True
+    gmm_threshold_default: float
+    studies: List[StudySpec]
 
 
 class CyqInfo(BaseModel):

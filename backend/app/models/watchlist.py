@@ -32,6 +32,7 @@ class WatchList(Base):
     )
     stock_code = Column(String(10), nullable=False, index=True, comment="股票代码")
     stock_name = Column(String(50), nullable=True, comment="股票名称")
+    group_name = Column(String(30), nullable=True, comment="自选分组")
     alert_enabled = Column(
         Boolean, default=True, nullable=False, comment="是否启用预警"
     )

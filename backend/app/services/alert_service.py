@@ -15,9 +15,11 @@ from app.models.user import User
 from app.models.watchlist import WatchList
 from app.models.stock_data import DEFAULT_MINUTE_PERIOD, StockMinuteData
 from app.models.alert_history import AlertHistory
+from app.models.alert_rule import AlertRule
 from app.utils.data_processor import DataProcessor
 from app.services.wechat_service import wechat_service
 from app.core.logger import get_module_logger
+from app.services.study_specs import GMM_DEFAULT_THRESHOLD
 
 # 获取logger
 logger = get_module_logger("alert_service")
@@ -211,14 +213,9 @@ class AlertService:
         return fit_result
 
     def check_all_alerts(self) -> Dict[str, Any]:
-        """
-        检查所有用户的预警
+        """检查全部预警：自选股 GMM 双向信号 + 自定义条件规则。
 
-        批量获取用户与最新价格、复用 GMM 拟合结果，触发后再批量拉行情并统一提交，
-        避免按自选股数量放大 DB 查询与全市场行情抓取。
-
-        Returns:
-            检查结果统计
+        两类检查共用同一份结果统计；规则表缺失（旧库/精简测试库）时静默跳过规则部分。
         """
         results = {
             "total_checks": 0,
@@ -226,7 +223,12 @@ class AlertService:
             "alerts_sent": 0,
             "details": [],
         }
+        self._check_watchlist_alerts(results)
+        self._check_rule_alerts(results)
+        return results
 
+    def _check_watchlist_alerts(self, results: Dict[str, Any]) -> Dict[str, Any]:
+        """检查自选股 GMM 双向信号预警。"""
         # 获取所有启用预警的监控项
         watchlist_items = (
             self.db.query(WatchList).filter(WatchList.alert_enabled == True).all()
@@ -368,6 +370,173 @@ class AlertService:
             self.db.rollback()
             logger.error(f"提交预警结果失败: {str(e)}", exc_info=True)
 
+        return results
+
+    def _get_rule_gmm_fit(self, stock_code: str) -> Optional[dict]:
+        """获取单只股票近 7 个交易日的分钟数据并拟合 GMM（复用行指纹缓存）。"""
+        end_date = date.today()
+        start_date = end_date - timedelta(days=7)
+        rows = (
+            self.db.query(StockMinuteData)
+            .filter(
+                and_(
+                    StockMinuteData.stock_code == stock_code,
+                    StockMinuteData.period == DEFAULT_MINUTE_PERIOD,
+                    StockMinuteData.trade_date >= start_date,
+                    StockMinuteData.trade_date <= end_date,
+                )
+            )
+            .order_by(StockMinuteData.trade_time)
+            .all()
+        )
+        if not rows:
+            return None
+        return self._fit_from_rows(stock_code, rows)
+
+    def _check_rule_alerts(self, results: Dict[str, Any]) -> Dict[str, Any]:
+        """评估用户自定义条件预警规则（价格突破 / GMM 买卖区）。"""
+        try:
+            rules = self.db.query(AlertRule).filter(AlertRule.enabled.is_(True)).all()
+        except Exception:
+            # 旧库或精简测试库尚未创建 alert_rules 表：不影响原有自选股预警
+            self.db.rollback()
+            return results
+        if not rules:
+            return results
+
+        user_ids = {rule.user_id for rule in rules}
+        users = {
+            user.id: user
+            for user in self.db.query(User).filter(User.id.in_(user_ids)).all()
+        }
+        now = datetime.utcnow()
+        pending: List[tuple] = []
+        for rule in rules:
+            results["total_checks"] += 1
+            user = users.get(rule.user_id)
+            if not user or not user.is_active:
+                continue
+            if rule.last_triggered_at:
+                if now - rule.last_triggered_at < timedelta(hours=1):
+                    continue
+            pending.append((rule, user))
+
+        if not pending:
+            return results
+
+        codes = list({rule.stock_code for rule, _ in pending})
+        try:
+            quotes = tencent_quote(codes)
+        except Exception:
+            quotes = {}
+
+        triggered: List[tuple] = []
+        fit_cache: Dict[str, Optional[dict]] = {}
+        for rule, user in pending:
+            quote = quotes.get(rule.stock_code) or {}
+            current_price = quote.get("price")
+            if current_price is None or float(current_price) <= 0:
+                continue
+            current_price = float(current_price)
+            direction: Optional[str] = None
+            density: Optional[float] = None
+            peak_price: Optional[float] = None
+            condition = rule.condition
+            if condition == "price_above":
+                if rule.threshold is not None and current_price >= rule.threshold:
+                    direction = AlertDirection.SELL
+            elif condition == "price_below":
+                if rule.threshold is not None and current_price <= rule.threshold:
+                    direction = AlertDirection.BUY
+            elif condition in ("gmm_buy", "gmm_sell"):
+                if rule.stock_code not in fit_cache:
+                    try:
+                        fit_cache[rule.stock_code] = self._get_rule_gmm_fit(
+                            rule.stock_code
+                        )
+                    except Exception:
+                        fit_cache[rule.stock_code] = None
+                fit = fit_cache[rule.stock_code]
+                if fit:
+                    density = self._calculate_price_density(current_price, fit)
+                    peak_price = self._get_nearest_peak_price(current_price, fit)
+                    threshold = rule.threshold or GMM_DEFAULT_THRESHOLD
+                    if condition == "gmm_sell" and density >= threshold:
+                        direction = AlertDirection.SELL
+                    elif condition == "gmm_buy" and density <= 1.0 - threshold:
+                        direction = AlertDirection.BUY
+            if direction:
+                results["alerts_triggered"] += 1
+                triggered.append(
+                    (rule, user, current_price, quote, direction, density, peak_price)
+                )
+
+        if not triggered:
+            return results
+
+        for (
+            rule,
+            user,
+            current_price,
+            quote,
+            direction,
+            density,
+            peak_price,
+        ) in triggered:
+            direction_label = "买入" if direction == AlertDirection.BUY else "卖出"
+            try:
+                self.db.add(
+                    AlertHistory(
+                        user_id=user.id,
+                        stock_code=rule.stock_code,
+                        stock_name=rule.stock_name or quote.get("name", ""),
+                        alert_threshold=rule.threshold
+                        or user.alert_threshold
+                        or GMM_DEFAULT_THRESHOLD,
+                        current_price=current_price,
+                        change_pct=quote.get("change_pct"),
+                        alert_direction=direction,
+                        density_value=density,
+                        peak_price=peak_price,
+                    )
+                )
+            except Exception:
+                logger.warning(f"记录规则预警历史失败 {rule.stock_code}")
+
+            if user.wechat_openid:
+                alert_reason = (
+                    f"{direction_label}规则触发 | 当前价格 ¥{current_price:.2f}"
+                )
+                if density is not None:
+                    alert_reason += f" | 密度 {density * 100:.0f}%"
+                sent = wechat_service.send_price_alert(
+                    openid=user.wechat_openid,
+                    stock_code=rule.stock_code,
+                    stock_name=rule.stock_name or rule.stock_code,
+                    current_price=current_price,
+                    alert_reason=alert_reason,
+                    alert_direction=direction,
+                )
+                if sent:
+                    results["alerts_sent"] += 1
+                results["details"].append(
+                    {
+                        "user_id": user.id,
+                        "rule_id": rule.id,
+                        "stock_code": rule.stock_code,
+                        "current_price": current_price,
+                        "alert_sent": sent,
+                        "direction": direction,
+                        "condition": rule.condition,
+                    }
+                )
+            rule.last_triggered_at = now
+
+        try:
+            self.db.commit()
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"提交规则预警结果失败: {str(e)}", exc_info=True)
         return results
 
     def _get_current_prices(self, stock_codes: List[str]) -> Dict[str, float]:

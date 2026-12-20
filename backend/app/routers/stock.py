@@ -3,7 +3,11 @@
 负责处理HTTP请求和响应，不包含业务逻辑
 """
 
-from fastapi import APIRouter, HTTPException, Query
+import asyncio
+import json
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 
 from app.schemas.stock import (
     StockSearchResponse,
@@ -13,10 +17,19 @@ from app.schemas.stock import (
     DepthResponse,
     StockInfoResponse,
     BatchQuoteResponse,
+    StudySpecsResponse,
 )
+from app.services.quote_stream import iter_quote_events
+from app.services.study_specs import get_study_specs
 from app.services.stock_service import stock_service
 
 router = APIRouter(prefix="/stock", tags=["stock"])
+
+
+@router.get("/studies", response_model=StudySpecsResponse)
+def get_studies():
+    """获取前端图表/选股/预警共用的指标注册表与默认参数。"""
+    return StudySpecsResponse(**get_study_specs())
 
 
 @router.get("/search", response_model=StockSearchResponse)
@@ -134,6 +147,40 @@ def get_stock_info(
         return StockInfoResponse(**data)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/quotes/stream")
+async def stream_quotes(
+    request: Request,
+    codes: str = Query(..., description="股票代码列表，逗号分隔"),
+    interval: float = Query(3.0, ge=0.5, le=60.0, description="推送间隔（秒）"),
+    max_events: int = Query(
+        0, ge=0, le=100, description="测试用事件上限，0 表示不限制"
+    ),
+):
+    """实时行情 SSE 推送（TradingView 风格订阅流）。"""
+    code_list = [c.strip() for c in codes.split(",") if c.strip()]
+    limit = max_events or None
+
+    async def event_stream():
+        gen = iter_quote_events(code_list, interval_seconds=interval, max_events=limit)
+        try:
+            async for chunk in gen:
+                if await request.is_disconnected():
+                    break
+                yield chunk
+        finally:
+            await gen.aclose()
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/quotes", response_model=BatchQuoteResponse)

@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from typing import Optional, Dict, Tuple
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from sqlalchemy import and_
+from sqlalchemy import and_, func
 import numpy as np
 from app.core.database import get_db
 from app.core.deps import get_current_active_user
@@ -24,8 +24,50 @@ from app.schemas.watchlist import (
 )
 from app.providers.astock_data import tencent_quote
 from app.utils.data_processor import DataProcessor
+from app.services.study_specs import GMM_DEFAULT_THRESHOLD
 
 router = APIRouter(prefix="/watchlist", tags=["监控列表"])
+
+
+def _recent_closes(
+    db: Session, codes: list[str], limit: int = 20
+) -> Dict[str, list[float]]:
+    """批量取每只股票最近 N 个 1 分钟收盘价，用于自选列表迷你走势图。"""
+    if not codes:
+        return {}
+    try:
+        ranked = (
+            db.query(
+                StockMinuteData.stock_code.label("stock_code"),
+                StockMinuteData.close_price.label("close_price"),
+                StockMinuteData.trade_time.label("trade_time"),
+                func.row_number()
+                .over(
+                    partition_by=StockMinuteData.stock_code,
+                    order_by=StockMinuteData.trade_time.desc(),
+                )
+                .label("rn"),
+            )
+            .filter(
+                StockMinuteData.stock_code.in_(codes),
+                StockMinuteData.period == DEFAULT_MINUTE_PERIOD,
+            )
+            .subquery()
+        )
+        rows = (
+            db.query(ranked.c.stock_code, ranked.c.close_price)
+            .filter(ranked.c.rn <= limit)
+            .order_by(ranked.c.stock_code.asc(), ranked.c.trade_time.asc())
+            .all()
+        )
+        result: Dict[str, list[float]] = {}
+        for code, price in rows:
+            result.setdefault(str(code), []).append(float(price))
+        return result
+    except Exception:
+        db.rollback()
+        return {}
+
 
 # GMM 拟合结果缓存：key=stock_code，value=(timestamp, fit_result)。
 # 只缓存与价格/阈值无关的拟合结果，信号在请求时按当前价与用户阈值即时计算，
@@ -97,7 +139,7 @@ def _compute_gmm_signal(
     stock_code: str,
     current_price: float,
     db: Session,
-    threshold: float = 0.7,
+    threshold: float = GMM_DEFAULT_THRESHOLD,
 ) -> Optional[dict]:
     """按当前价与用户阈值计算 GMM 信号（拟合结果带缓存）。"""
     fit = _get_gmm_fit(stock_code, db)
@@ -161,8 +203,10 @@ def get_watchlist(
             quotes = tencent_quote(codes)
         except Exception:
             quotes = {}
+        sparklines = _recent_closes(db, codes)
 
         for item in watchlist:
+            item.sparkline = sparklines.get(item.stock_code, [])
             q = quotes.get(item.stock_code, {})
             if q:
                 item.current_price = q.get("price")
@@ -212,6 +256,7 @@ def add_to_watchlist(
         user_id=current_user.id,
         stock_code=request.stock_code,
         stock_name=request.stock_name,
+        group_name=request.group_name,
         alert_enabled=request.alert_enabled,
         alert_threshold=request.alert_threshold,
     )
@@ -248,6 +293,8 @@ def update_watchlist_item(
     # 更新字段
     if request.stock_name is not None:
         watchlist_item.stock_name = request.stock_name
+    if "group_name" in request.model_fields_set:
+        watchlist_item.group_name = request.group_name or None
     if request.alert_enabled is not None:
         watchlist_item.alert_enabled = request.alert_enabled
     if request.alert_threshold is not None:
