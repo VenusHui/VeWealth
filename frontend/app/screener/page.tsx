@@ -1,11 +1,11 @@
 'use client'
 
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { useRouter } from 'next/navigation'
-import axios from 'axios'
-import { Alert } from 'antd'
-import { getAuthHeader, isAuthenticated } from '../lib/auth'
-import { getApiBaseUrl } from '../lib/api'
+import { Alert, Button, Input, Select, message } from 'antd'
+import { isAuthenticated } from '../lib/auth'
+import { apiGet, apiPost, getApiErrorMessage } from '../lib/apiClient'
+import { usePersistentState } from '../lib/persistentState'
 import { AppPage, MetricCard } from '../components/ui-shell'
 import { ScreenerConfigPanel } from './components/ScreenerConfigPanel'
 import {
@@ -16,7 +16,6 @@ import {
 import type { Strategy, UniverseStats } from '../backtest/components/types'
 import { buildStrategyParams } from '../backtest/calc'
 
-const API_BASE_URL = getApiBaseUrl()
 
 const EMPTY_PROGRESS: ScreenerProgress = {
   total: 0,
@@ -36,6 +35,15 @@ interface ScanState {
   progress: ScreenerProgress
   results: ScreenerResult[]
   error?: string | null
+}
+
+interface ScreenerPreset {
+  name: string
+  strategyId: string
+  strategyParams: Record<string, string>
+  boardFilters: Array<'main' | 'gem' | 'star' | 'bse'>
+  excludeSt: boolean
+  savedAt: string
 }
 
 export default function ScreenerPage() {
@@ -64,6 +72,13 @@ export default function ScreenerPage() {
     () => strategies.find((s) => s.strategy_id === strategyId),
     [strategies, strategyId],
   )
+  const [presets, setPresets] = usePersistentState<ScreenerPreset[]>(
+    'vewealth_screener_presets_v1',
+    [],
+  )
+  const [presetName, setPresetName] = useState('')
+  const [selectedPresetName, setSelectedPresetName] = useState<string | undefined>(undefined)
+  const pendingParamsRef = useRef<Record<string, string> | null>(null)
 
   // Fetch strategies on mount
   useEffect(() => {
@@ -74,11 +89,9 @@ export default function ScreenerPage() {
     if (!mounted || !isAuthenticated()) return
     const fetchStrategies = async () => {
       try {
-        const resp = await axios.get(`${API_BASE_URL}/api/backtest/strategies`, {
-          headers: getAuthHeader(),
-        })
-        const list: Strategy[] = Array.isArray(resp.data?.data)
-          ? (resp.data.data as Strategy[])
+        const data = await apiGet<{ data?: Strategy[] }>('/backtest/strategies')
+        const list: Strategy[] = Array.isArray(data?.data)
+          ? (data.data as Strategy[])
           : []
         setStrategies(list)
         if (list.length > 0) {
@@ -95,15 +108,19 @@ export default function ScreenerPage() {
     }
     fetchStrategies()
     // 提交前预检所需的股票池统计（板块数量/是否含 ST）。
-    axios
-      .get(`${API_BASE_URL}/api/backtest/universe/stats`, { headers: getAuthHeader() })
-      .then((resp) => setUniverseStats(resp.data?.data))
+    apiGet<{ data?: UniverseStats }>('/backtest/universe/stats')
+      .then((resp) => setUniverseStats(resp?.data))
       .catch(() => setUniverseStats(undefined))
   }, [mounted])
 
   // Sync param defaults when strategy changes
   useEffect(() => {
     if (!selectedStrategy) return
+    if (pendingParamsRef.current) {
+      setStrategyParams(pendingParamsRef.current)
+      pendingParamsRef.current = null
+      return
+    }
     const defaults: Record<string, string> = {}
     selectedStrategy.param_schema.forEach((p) => {
       defaults[p.key] = String(p.default ?? '')
@@ -119,11 +136,13 @@ export default function ScreenerPage() {
       if (inFlight) return
       inFlight = true
       try {
-        const resp = await axios.get(
-          `${API_BASE_URL}/api/screener/scans/${scan.scan_id}`,
-          { headers: getAuthHeader() },
-        )
-        const data = resp.data
+        const data = await apiGet<{
+          scan_id: string
+          status: ScanState['status']
+          progress?: ScreenerProgress
+          results?: ScreenerResult[]
+          error?: string | null
+        }>(`/screener/scans/${scan.scan_id}`)
         setScan({
           scan_id: data.scan_id,
           status: data.status,
@@ -157,18 +176,18 @@ export default function ScreenerPage() {
       // 与回测入口共用同一套序列化逻辑（schema 驱动的数值 cast），保证相同配置两入口产出一致的信号参数。
       const castParams = buildStrategyParams(selectedStrategy, strategyParams, 'screener')
 
-      const resp = await axios.post(
-        `${API_BASE_URL}/api/screener/scan`,
-        {
-          strategy_id: strategyId,
-          strategy_params: castParams,
-          boards: boardFilters,
-          exclude_st: excludeSt,
-        },
-        { headers: getAuthHeader() },
-      )
-
-      const data = resp.data
+      const data = await apiPost<{
+        scan_id: string
+        status: ScanState['status']
+        progress?: ScreenerProgress
+        results?: ScreenerResult[]
+        error?: string | null
+      }>('/screener/scan', {
+        strategy_id: strategyId,
+        strategy_params: castParams,
+        boards: boardFilters,
+        exclude_st: excludeSt,
+      })
       setScan({
         scan_id: data.scan_id,
         status: data.status,
@@ -176,11 +195,60 @@ export default function ScreenerPage() {
         results: data.results || [],
         error: data.error,
       })
-    } catch (err: any) {
-      const msg = err.response?.data?.detail || '启动扫描失败'
+    } catch (err) {
+      const msg = getApiErrorMessage(err, '启动扫描失败')
       setError(msg)
       setScan((prev) => ({ ...prev, status: 'failed', error: msg }))
     }
+  }
+
+  const handleSavePreset = () => {
+    const name = presetName.trim()
+    if (!name) {
+      message.warning('请输入筛选方案名称')
+      return
+    }
+    const preset: ScreenerPreset = {
+      name,
+      strategyId,
+      strategyParams: { ...strategyParams },
+      boardFilters: [...boardFilters],
+      excludeSt,
+      savedAt: new Date().toISOString(),
+    }
+    setPresets((prev) => [preset, ...prev.filter((item) => item.name !== name)].slice(0, 20))
+    setSelectedPresetName(name)
+    setPresetName('')
+    message.success('筛选方案已保存')
+  }
+
+  const handleApplyPreset = (name: string | undefined) => {
+    setSelectedPresetName(name)
+    if (!name) return
+    const preset = presets.find((item) => item.name === name)
+    if (!preset) return
+    if (!strategies.some((item) => item.strategy_id === preset.strategyId)) {
+      pendingParamsRef.current = null
+      setSelectedPresetName(undefined)
+      message.warning('该筛选方案引用的策略已不存在，无法应用')
+      return
+    }
+    pendingParamsRef.current = null
+    if (preset.strategyId !== strategyId) {
+      pendingParamsRef.current = { ...preset.strategyParams }
+      setStrategyId(preset.strategyId)
+    } else {
+      setStrategyParams({ ...preset.strategyParams })
+    }
+    setBoardFilters([...preset.boardFilters])
+    setExcludeSt(preset.excludeSt)
+    message.success(`已应用方案：${name}`)
+  }
+
+  const handleDeletePreset = (name: string | undefined) => {
+    if (!name) return
+    setPresets((prev) => prev.filter((item) => item.name !== name))
+    setSelectedPresetName(undefined)
   }
 
   if (!mounted) {
@@ -226,6 +294,35 @@ export default function ScreenerPage() {
           icon="▲"
         />
       </div>
+
+      {/* Saved filter presets */}
+      <section className="ve-panel flex flex-wrap items-center gap-2">
+        <span className="text-sm font-semibold text-[var(--text-strong)]">筛选方案</span>
+        <Select
+          size="small"
+          allowClear
+          placeholder="选择已保存方案"
+          value={selectedPresetName}
+          onChange={(value) => handleApplyPreset(value ? String(value) : undefined)}
+          style={{ width: 180 }}
+          options={presets.map((preset) => ({ label: preset.name, value: preset.name }))}
+        />
+        <Input
+          size="small"
+          value={presetName}
+          onChange={(e) => setPresetName(e.target.value)}
+          placeholder="方案名称"
+          style={{ width: 150 }}
+          onPressEnter={handleSavePreset}
+        />
+        <Button size="small" onClick={handleSavePreset}>保存当前配置</Button>
+        {selectedPresetName ? (
+          <Button size="small" danger onClick={() => handleDeletePreset(selectedPresetName)}>
+            删除方案
+          </Button>
+        ) : null}
+        <span className="text-xs text-[var(--text-dim)]">保存在本地浏览器，快速复用策略 / 参数 / 板块筛选。</span>
+      </section>
 
       {/* Config panel */}
       <ScreenerConfigPanel

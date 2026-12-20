@@ -66,6 +66,7 @@ def init_db():
         security_universe,
         universe_snapshot,
         alert_history,
+        alert_rule,
     )  # noqa
 
     with _alembic_lock():

@@ -2,15 +2,11 @@
 
 import { useState, useMemo, useCallback } from 'react'
 import Link from 'next/link'
-import axios from 'axios'
 import { Button, message, Popconfirm, Table, Tag, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { getAuthHeader } from '../../lib/auth'
-import { getApiBaseUrl } from '../../lib/api'
+import { apiPost, getApiErrorMessage } from '../../lib/apiClient'
 import { marketClassByValue } from '../../lib/marketColors'
 import { EmptyState, SurfaceCard } from '../../components/ui-shell'
-
-const API_BASE_URL = getApiBaseUrl()
 
 export interface ScreenerResult {
   symbol: string
@@ -58,19 +54,15 @@ export function ScreenerResultsTable({
     if (addingCodes.has(code)) return
     setAddingCodes((prev) => new Set(prev).add(code))
     try {
-      await axios.post(
-        `${API_BASE_URL}/api/watchlist`,
-        {
-          stock_code: code,
-          stock_name: name || null,
-          alert_enabled: true,
-          alert_threshold: 0.7,
-        },
-        { headers: getAuthHeader() },
-      )
+      await apiPost('/watchlist', {
+        stock_code: code,
+        stock_name: name || null,
+        alert_enabled: true,
+        alert_threshold: 0.7,
+      })
       message.success(`${code} 已添加到监控列表`)
-    } catch (err: any) {
-      const detail = err.response?.data?.detail || '添加失败'
+    } catch (err) {
+      const detail = getApiErrorMessage(err, '添加失败')
       if (detail.includes('已在监控列表中')) {
         message.warning(`${code} 已在监控列表中`)
       } else {

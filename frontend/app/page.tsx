@@ -3,20 +3,11 @@
 import Link from 'next/link'
 import { useEffect, useState, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
-import axios from 'axios'
-import { isAuthenticated, getAuthHeader } from './lib/auth'
-import { getApiBaseUrl } from './lib/api'
+import { isAuthenticated } from './lib/auth'
+import { apiGet } from './lib/apiClient'
+import { useQuotes } from './lib/useQuotes'
 import { marketClassByValue, formatPct } from './lib/marketColors'
 import { AppPage, EmptyState, MetricCard, QuickLinkCard, SurfaceCard } from './components/ui-shell'
-
-const API_BASE_URL = getApiBaseUrl()
-
-interface Quote {
-  name?: string
-  price?: number
-  change_pct?: number
-  change_amt?: number
-}
 
 interface WatchlistPreviewItem {
   id: number
@@ -47,10 +38,6 @@ export default function HomePage() {
   const [mounted, setMounted] = useState(false)
   const [isLoggedIn, setIsLoggedIn] = useState(false)
 
-  // Market indices
-  const [indices, setIndices] = useState<Record<string, Quote>>({})
-  const [indicesLoading, setIndicesLoading] = useState(false)
-
   // Watchlist preview
   const [watchlistPreview, setWatchlistPreview] = useState<WatchlistPreviewItem[]>([])
   const [watchlistLoading, setWatchlistLoading] = useState(false)
@@ -59,35 +46,26 @@ export default function HomePage() {
   const [alertsPreview, setAlertsPreview] = useState<AlertPreviewItem[]>([])
   const [alertsLoading, setAlertsLoading] = useState(false)
 
+  const indexQuotes = useQuotes(isLoggedIn ? INDEX_CODES : [], 30000)
+
   const fetchDashboardData = useCallback(async () => {
     if (!isAuthenticated()) return
-    const headers = getAuthHeader()
-
-    // Fetch indices, watchlist, alerts in parallel
-    setIndicesLoading(true)
     setWatchlistLoading(true)
     setAlertsLoading(true)
-
     try {
-      const [indicesResp, watchlistResp, alertsResp] = await Promise.allSettled([
-        axios.get(`${API_BASE_URL}/api/stock/quotes?codes=${INDEX_CODES.join(',')}`),
-        axios.get(`${API_BASE_URL}/api/watchlist`, { headers }),
-        axios.get(`${API_BASE_URL}/api/alerts?limit=5&offset=0`, { headers }),
+      const [watchlistResp, alertsResp] = await Promise.allSettled([
+        apiGet<{ success?: boolean; data?: WatchlistPreviewItem[] }>('/watchlist'),
+        apiGet<{ success?: boolean; data?: AlertPreviewItem[] }>('/alerts', {
+          params: { limit: 5, offset: 0 },
+        }),
       ])
-
-      if (indicesResp.status === 'fulfilled' && indicesResp.value.data?.success) {
-        setIndices(indicesResp.value.data.quotes || {})
+      if (watchlistResp.status === 'fulfilled' && watchlistResp.value?.success) {
+        setWatchlistPreview((watchlistResp.value.data || []).slice(0, 5))
       }
-
-      if (watchlistResp.status === 'fulfilled' && watchlistResp.value.data?.success) {
-        setWatchlistPreview((watchlistResp.value.data.data || []).slice(0, 5))
-      }
-
-      if (alertsResp.status === 'fulfilled' && alertsResp.value.data?.success) {
-        setAlertsPreview(alertsResp.value.data.data || [])
+      if (alertsResp.status === 'fulfilled' && alertsResp.value?.success) {
+        setAlertsPreview(alertsResp.value.data || [])
       }
     } finally {
-      setIndicesLoading(false)
       setWatchlistLoading(false)
       setAlertsLoading(false)
     }
@@ -101,23 +79,6 @@ export default function HomePage() {
       fetchDashboardData()
     }
   }, [fetchDashboardData])
-
-  // Auto-refresh indices every 30s
-  useEffect(() => {
-    if (!isLoggedIn) return
-    let inFlight = false
-    const timer = setInterval(async () => {
-      if (inFlight) return
-      inFlight = true
-      try {
-        const resp = await axios.get(`${API_BASE_URL}/api/stock/quotes?codes=${INDEX_CODES.join(',')}`)
-        if (resp.data?.success) setIndices(resp.data.quotes || {})
-      } catch { /* silent */ } finally {
-        inFlight = false
-      }
-    }, 30000)
-    return () => clearInterval(timer)
-  }, [isLoggedIn])
 
   if (!mounted) return null
 
@@ -167,7 +128,7 @@ export default function HomePage() {
         <div className="space-y-5 lg:col-span-2">
           {/* Market indices */}
           <SurfaceCard title="市场概览" description="三大指数实时行情">
-            {indicesLoading && Object.keys(indices).length === 0 ? (
+            {Object.keys(indexQuotes).length === 0 ? (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {[1, 2, 3].map((i) => (
                   <div key={i} className="ve-skeleton h-24" />
@@ -176,7 +137,7 @@ export default function HomePage() {
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {INDEX_CODES.map((code) => {
-                  const q = indices[code]
+                  const q = indexQuotes[code]
                   return (
                     <div key={code} className="rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--panel)] p-4 transition-all duration-[var(--dur-base)] ease-[var(--ease-out)] hover:-translate-y-0.5 hover:border-[var(--brand-line)] hover:shadow-[var(--shadow-soft)]">
                       <div className="text-xs font-medium uppercase tracking-[0.12em] text-[var(--text-dim)]">

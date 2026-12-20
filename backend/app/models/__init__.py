@@ -10,6 +10,7 @@ from .backtest_job import BacktestJob
 from .screener_job import ScreenerJob
 from .security_universe import SecurityUniverse
 from .universe_snapshot import UniverseSnapshot
+from .alert_rule import AlertRule
 
 __all__ = [
     "User",
@@ -21,4 +22,5 @@ __all__ = [
     "ScreenerJob",
     "SecurityUniverse",
     "UniverseSnapshot",
+    "AlertRule",
 ]

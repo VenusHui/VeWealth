@@ -22,6 +22,7 @@ from app.models.backtest import BacktestRun, BacktestRound  # noqa: F401
 from app.models.backtest_job import BacktestJob  # noqa: F401
 from app.models.security_universe import SecurityUniverse  # noqa: F401
 from app.models.alert_history import AlertHistory  # noqa: F401
+from app.models.alert_rule import AlertRule  # noqa: F401
 
 config = context.config
 
