@@ -106,6 +106,7 @@ ENV=prod docker-compose up -d --build               # Production
 - **Backend lint**: Black formatter with 4-space indent; Python modules/functions in `snake_case`
 - **Frontend lint**: Next.js ESLint defaults; existing code uses 2-space indent and single quotes
 - **A-share colors**: Red = price up, green = price down (reverse of Western convention)
+- **PR review bot (Orca)**: When opening a PR from an Orca session, append `<!-- orca-session: $ORCA_AGENT_SESSION_ID -->` to the PR body. The Orca bot “PR 评审” reviews the PR, posts a verdict comment, and wakes the session via `orca agent send`. After fixing and pushing, trigger re-review with `orca orchestration send --to "bot:PR 评审" --type question --subject "重新评审 PR #<N>" --body "PR #<N> 已推送新提交 <new_sha>，请重新评审"` and repeat until the verdict is `PASS`.
 
 ## Branch & Release Flow
 

@@ -29,6 +29,7 @@
 - Use clear scopes like `frontend`, `backtest`, or `watchlist`.
 - PRs should include: concise change summary, linked issue (if any), testing evidence (commands/results), and screenshots/GIFs for UI changes.
 - Ensure CI passes (`black --check`, `npm run lint`, Docker build jobs) before requesting review.
+- When opening a PR from an Orca session, append `<!-- orca-session: $ORCA_AGENT_SESSION_ID -->` to the PR body so the Orca bot “PR 评审” can notify the session after review. Fix review findings, push, then trigger re-review with `orca orchestration send --to "bot:PR 评审" --type question --subject "重新评审 PR #<N>" --body "PR #<N> 已推送新提交 <new_sha>，请重新评审"`; repeat until `PASS`.
 
 ## Security & Configuration Tips
 - Never commit secrets. Keep env values in `backend/settings/.local.env` or `.prod.env` and `frontend/.env.local`.
