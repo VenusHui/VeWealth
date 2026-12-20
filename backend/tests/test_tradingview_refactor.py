@@ -215,10 +215,69 @@ def test_watchlist_group_create_update_and_clear(make_client):
             item = created.json()["data"]
             assert item["group_name"] == "核心持仓"
 
+            listed = client.get("/api/watchlist")
+            assert listed.status_code == 200, listed.text
+            assert listed.json()["data"][0]["sparkline"] == []
+
             updated = client.put(
                 f"/api/watchlist/{item['id']}", json={"group_name": None}
             )
             assert updated.status_code == 200
             assert updated.json()["data"]["group_name"] is None
+    finally:
+        engine.dispose()
+
+
+def test_alert_rule_condition_switch_validates_or_resets_threshold(make_client):
+    engine, Session = _memory_db()
+    try:
+
+        def db_override():
+            db = Session()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        client = make_client(db_override=db_override)
+        created = client.post(
+            "/api/alerts/rules",
+            json={
+                "stock_code": "600519",
+                "condition": "gmm_sell",
+                "timeframe": "5min",
+            },
+        )
+        assert created.status_code == 201, created.text
+        rule = created.json()["data"]
+        assert rule["threshold"] == 0.7
+
+        # gmm -> price without threshold must be rejected instead of reusing 0.7
+        rejected = client.put(
+            f"/api/alerts/rules/{rule['id']}",
+            json={"condition": "price_above"},
+        )
+        assert rejected.status_code == 422
+
+        switched = client.put(
+            f"/api/alerts/rules/{rule['id']}",
+            json={"condition": "price_above", "threshold": 1500},
+        )
+        assert switched.status_code == 200
+        assert switched.json()["data"]["threshold"] == 1500
+
+        # price -> gmm without threshold resets to GMM default
+        reset = client.put(
+            f"/api/alerts/rules/{rule['id']}",
+            json={"condition": "gmm_buy"},
+        )
+        assert reset.status_code == 200
+        assert reset.json()["data"]["threshold"] == 0.7
+
+        invalid_timeframe = client.put(
+            f"/api/alerts/rules/{rule['id']}",
+            json={"timeframe": "weekly"},
+        )
+        assert invalid_timeframe.status_code == 422
     finally:
         engine.dispose()

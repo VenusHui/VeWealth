@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, model_validator
 from app.services.study_specs import GMM_DEFAULT_THRESHOLD
 
 AlertCondition = Literal["price_above", "price_below", "gmm_buy", "gmm_sell"]
+AlertTimeframe = Literal["1min", "5min", "15min", "30min", "60min", "daily"]
 
 
 class AlertHistoryItem(BaseModel):
@@ -47,7 +48,7 @@ class AlertRuleCreateRequest(BaseModel):
     threshold: Optional[float] = Field(
         None, description="价格条件为目标价；GMM 条件为密度阈值(0-1)"
     )
-    timeframe: str = Field("1min", max_length=8, description="评估周期")
+    timeframe: AlertTimeframe = Field("1min", description="评估周期")
     enabled: bool = Field(True, description="是否启用")
     note: Optional[str] = Field(None, max_length=200, description="备注")
 
@@ -70,7 +71,7 @@ class AlertRuleUpdateRequest(BaseModel):
     stock_name: Optional[str] = Field(None, max_length=50)
     condition: Optional[AlertCondition] = None
     threshold: Optional[float] = None
-    timeframe: Optional[str] = Field(None, max_length=8)
+    timeframe: Optional[AlertTimeframe] = None
     enabled: Optional[bool] = None
     note: Optional[str] = Field(None, max_length=200)
 

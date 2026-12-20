@@ -11,6 +11,7 @@ from app.core.deps import get_current_active_user
 from app.models.user import User
 from app.models.alert_history import AlertHistory
 from app.models.alert_rule import AlertRule
+from app.services.study_specs import GMM_DEFAULT_THRESHOLD
 from app.schemas.alert import (
     AlertHistoryResponse,
     AlertRuleCreateRequest,
@@ -86,27 +87,43 @@ def update_alert_rule(
             status_code=status.HTTP_404_NOT_FOUND, detail="预警规则不存在"
         )
     next_condition = request.condition or rule.condition
-    next_threshold = (
-        request.threshold if request.threshold is not None else rule.threshold
+    condition_changed = next_condition != rule.condition
+    threshold_kind_changed = condition_changed and (
+        (next_condition in ("price_above", "price_below"))
+        != (rule.condition in ("price_above", "price_below"))
     )
+    threshold_given = request.threshold is not None
+
     if next_condition in ("price_above", "price_below"):
+        if threshold_kind_changed and not threshold_given:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="切换为价格条件时必须同时提供大于 0 的 threshold",
+            )
+        next_threshold = request.threshold if threshold_given else rule.threshold
         if next_threshold is None or next_threshold <= 0:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="价格条件必须提供大于 0 的 threshold",
             )
-    elif next_threshold is not None and not 0 < next_threshold <= 1:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="GMM 条件 threshold 必须在 (0, 1] 之间",
-        )
+    else:
+        if threshold_given:
+            next_threshold = request.threshold
+        elif threshold_kind_changed or rule.threshold is None:
+            next_threshold = GMM_DEFAULT_THRESHOLD
+        else:
+            next_threshold = rule.threshold
+        if next_threshold is None or not 0 < next_threshold <= 1:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="GMM 条件 threshold 必须在 (0, 1] 之间",
+            )
 
     if request.stock_name is not None:
         rule.stock_name = request.stock_name
     if request.condition is not None:
         rule.condition = request.condition
-    if request.threshold is not None:
-        rule.threshold = request.threshold
+    rule.threshold = next_threshold
     if request.timeframe is not None:
         rule.timeframe = request.timeframe
     if request.enabled is not None:

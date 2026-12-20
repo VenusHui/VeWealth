@@ -35,6 +35,8 @@ def _recent_closes(
     """批量取每只股票最近 N 个 1 分钟收盘价，用于自选列表迷你走势图。"""
     if not codes:
         return {}
+    since = date.today() - timedelta(days=7)
+    savepoint = db.begin_nested()
     try:
         ranked = (
             db.query(
@@ -51,6 +53,7 @@ def _recent_closes(
             .filter(
                 StockMinuteData.stock_code.in_(codes),
                 StockMinuteData.period == DEFAULT_MINUTE_PERIOD,
+                StockMinuteData.trade_date >= since,
             )
             .subquery()
         )
@@ -63,9 +66,10 @@ def _recent_closes(
         result: Dict[str, list[float]] = {}
         for code, price in rows:
             result.setdefault(str(code), []).append(float(price))
+        savepoint.commit()
         return result
     except Exception:
-        db.rollback()
+        savepoint.rollback()
         return {}
 
 
