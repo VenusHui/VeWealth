@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import axios from 'axios'
+import { apiClient } from '../lib/apiClient'
 import { Alert, Input, InputNumber, Spin, Tag, message } from 'antd'
 import { getAuthHeader, getToken, getUser, isAuthenticated, saveAuth } from '../lib/auth'
 import { getApiBaseUrl } from '../lib/api'
@@ -35,7 +35,7 @@ export default function SettingsPage() {
   // 拉取最新用户信息，并同步到本地缓存
   const fetchMe = useCallback(async () => {
     try {
-      const resp = await axios.get(`${API_BASE_URL}/api/auth/me`, {
+      const resp = await apiClient.get(`${API_BASE_URL}/api/auth/me`, {
         headers: getAuthHeader(),
       })
       const me = resp.data
@@ -73,7 +73,7 @@ export default function SettingsPage() {
     try {
       setSavingOpenid(true)
       setError('')
-      const resp = await axios.put(
+      const resp = await apiClient.put(
         `${API_BASE_URL}/api/auth/me`,
         { wechat_openid: value },
         { headers: getAuthHeader() },
@@ -98,7 +98,7 @@ export default function SettingsPage() {
       setSavingThreshold(true)
       setError('')
       const threshold = Number((thresholdPct / 100).toFixed(4))
-      const resp = await axios.put(
+      const resp = await apiClient.put(
         `${API_BASE_URL}/api/auth/me`,
         { alert_threshold: threshold },
         { headers: getAuthHeader() },

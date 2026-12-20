@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import dynamic from 'next/dynamic'
-import axios from 'axios'
+import { apiClient } from '../lib/apiClient'
 import { getApiBaseUrl } from '../lib/api'
 import { clearAuth, getAuthHeader, isAuthenticated } from '../lib/auth'
 import { MainTabSwitcher } from './components/MainTabSwitcher'
@@ -145,7 +145,7 @@ export default function BacktestPage() {
     setRunsLoading(true)
     try {
       const offset = (page - 1) * pageSize
-      const resp = await axios.get(`${API_BASE_URL}/api/backtest/runs?limit=${pageSize}&offset=${offset}`, {
+      const resp = await apiClient.get(`${API_BASE_URL}/api/backtest/runs?limit=${pageSize}&offset=${offset}`, {
         headers: getAuthHeader(),
       })
       setRuns(resp.data?.data || [])
@@ -163,7 +163,7 @@ export default function BacktestPage() {
     if (!isAuthenticated()) return
     if (showLoading) setJobsLoading(true)
     try {
-      const resp = await axios.get(`${API_BASE_URL}/api/backtest/jobs?limit=50&offset=0`, {
+      const resp = await apiClient.get(`${API_BASE_URL}/api/backtest/jobs?limit=50&offset=0`, {
         headers: getAuthHeader(),
       })
       setJobs(resp.data?.data || [])
@@ -179,7 +179,7 @@ export default function BacktestPage() {
     if (!isAuthenticated()) return
     setObservabilityLoading(true)
     try {
-      const resp = await axios.get(`${API_BASE_URL}/api/backtest/observability`, {
+      const resp = await apiClient.get(`${API_BASE_URL}/api/backtest/observability`, {
         headers: getAuthHeader(),
       })
       setObservability(resp.data?.data || null)
@@ -208,7 +208,7 @@ export default function BacktestPage() {
       params.set('sort_order', 'desc')
       if (query.trim()) params.set('query', query.trim())
 
-      const resp = await axios.get(`${API_BASE_URL}/api/backtest/strategy-management/list?${params.toString()}`, {
+      const resp = await apiClient.get(`${API_BASE_URL}/api/backtest/strategy-management/list?${params.toString()}`, {
         headers: getAuthHeader(),
       })
       const list: StrategyManagementListItem[] = Array.isArray(resp.data?.data)
@@ -226,7 +226,7 @@ export default function BacktestPage() {
   // 任务卡：取消 / 重试（VEW-29）。失败 tab 原地重试亦复用此接口语义。
   const cancelJob = useCallback(async (jobId: string) => {
     try {
-      await axios.post(`${API_BASE_URL}/api/backtest/jobs/${jobId}/cancel`, null, { headers: getAuthHeader() })
+      await apiClient.post(`${API_BASE_URL}/api/backtest/jobs/${jobId}/cancel`, null, { headers: getAuthHeader() })
       fetchJobs()
     } catch {
       setJobsError('取消任务失败，请重试')
@@ -235,7 +235,7 @@ export default function BacktestPage() {
 
   const retryJob = useCallback(async (jobId: string) => {
     try {
-      await axios.post(`${API_BASE_URL}/api/backtest/jobs/${jobId}/retry`, null, { headers: getAuthHeader() })
+      await apiClient.post(`${API_BASE_URL}/api/backtest/jobs/${jobId}/retry`, null, { headers: getAuthHeader() })
       fetchJobs()
     } catch {
       setJobsError('重试任务失败，请重试')
@@ -276,14 +276,14 @@ export default function BacktestPage() {
 
     try {
       if (tab === 'overview') {
-        const resp = await axios.get(`${API_BASE_URL}/api/backtest/runs/${runId}/overview`, { headers })
+        const resp = await apiClient.get(`${API_BASE_URL}/api/backtest/runs/${runId}/overview`, { headers })
         setRunOverview(resp.data?.data || null)
       }
       if (tab === 'trades') {
         const p = page ?? runTradesPage
         const ps = pageSize ?? runTradesPageSize
         const offset = (p - 1) * ps
-        const resp = await axios.get(`${API_BASE_URL}/api/backtest/runs/${runId}/trades?limit=${ps}&offset=${offset}`, { headers })
+        const resp = await apiClient.get(`${API_BASE_URL}/api/backtest/runs/${runId}/trades?limit=${ps}&offset=${offset}`, { headers })
         setRunTrades(resp.data?.data || [])
         setRunTradesTotal(resp.data?.total || 0)
       }
@@ -291,7 +291,7 @@ export default function BacktestPage() {
         const p = page ?? runRoundsPage
         const ps = pageSize ?? runRoundsPageSize
         const offset = (p - 1) * ps
-        const resp = await axios.get(`${API_BASE_URL}/api/backtest/runs/${runId}/rounds?limit=${ps}&offset=${offset}`, { headers })
+        const resp = await apiClient.get(`${API_BASE_URL}/api/backtest/runs/${runId}/rounds?limit=${ps}&offset=${offset}`, { headers })
         setRunRounds(resp.data?.data || [])
         setRunRoundsTotal(resp.data?.total || 0)
       }
@@ -304,14 +304,14 @@ export default function BacktestPage() {
         const qs = params.toString()
         const factsUrl = `${API_BASE_URL}/api/backtest/runs/${runId}/facts${qs ? `?${qs}` : ''}`
         const [factsResp, snapshotsResp] = await Promise.all([
-          axios.get(factsUrl, { headers }),
-          axios.get(`${API_BASE_URL}/api/backtest/runs/${runId}/snapshots?limit=10000&offset=0`, { headers }),
+          apiClient.get(factsUrl, { headers }),
+          apiClient.get(`${API_BASE_URL}/api/backtest/runs/${runId}/snapshots?limit=10000&offset=0`, { headers }),
         ])
         setRunFacts(factsResp.data?.data || null)
         setRunSnapshots(snapshotsResp.data?.data || [])
       }
       if (tab === 'strategy') {
-        const resp = await axios.get(`${API_BASE_URL}/api/backtest/runs/${runId}/strategy-config`, { headers })
+        const resp = await apiClient.get(`${API_BASE_URL}/api/backtest/runs/${runId}/strategy-config`, { headers })
         setRunStrategyConfig(resp.data?.data || null)
       }
       // 仅成功才标记为 loaded；失败保留 error，供原地重试，避免自动重载成环
@@ -336,7 +336,7 @@ export default function BacktestPage() {
   }, [selectedRunId, loadDetailTabData, snapshotBenchmarkCode, snapshotCompareRunId])
 
   const downloadCsv = async (url: string, filename: string) => {
-    const resp = await axios.get(url, {
+    const resp = await apiClient.get(url, {
       headers: getAuthHeader(),
       responseType: 'blob',
     })
@@ -364,7 +364,7 @@ export default function BacktestPage() {
     if (!mounted || !isAuthenticated()) return
     const fetchStrategies = async () => {
       try {
-        const resp = await axios.get(`${API_BASE_URL}/api/backtest/strategies`, {
+        const resp = await apiClient.get(`${API_BASE_URL}/api/backtest/strategies`, {
           headers: getAuthHeader(),
         })
         // 下拉仅展示可用策略：不可用策略已在后端判定（无信号/契约不完整），
@@ -391,9 +391,9 @@ export default function BacktestPage() {
     fetchJobs()
     fetchObservability()
     // 提交前预检所需的股票池统计（板块数量/是否含 ST），用于展示预计扫描数量。
-    axios
+    apiClient
       .get(`${API_BASE_URL}/api/backtest/universe/stats`, { headers: getAuthHeader() })
-      .then((resp) => setUniverseStats(resp.data?.data))
+      .then((resp: { data?: { data?: import('./components/types').UniverseStats } }) => setUniverseStats(resp.data?.data))
       .catch(() => setUniverseStats(undefined))
   }, [fetchJobs, fetchObservability, mounted])
 
@@ -458,7 +458,7 @@ export default function BacktestPage() {
       if (inFlight) return
       inFlight = true
       try {
-        const resp = await axios.get(`${API_BASE_URL}/api/backtest/jobs/${job.job_id}`, {
+        const resp = await apiClient.get(`${API_BASE_URL}/api/backtest/jobs/${job.job_id}`, {
           headers: getAuthHeader(),
         })
         const detail = resp.data?.data
@@ -542,7 +542,7 @@ export default function BacktestPage() {
           slippage_rate: Number(costConfig.slippage_rate),
         },
       }
-      const resp = await axios.post(`${API_BASE_URL}/api/backtest/jobs`, payload, { headers: getAuthHeader() })
+      const resp = await apiClient.post(`${API_BASE_URL}/api/backtest/jobs`, payload, { headers: getAuthHeader() })
       setJob(resp.data?.data)
       setMainTab('records')
       fetchJobs()

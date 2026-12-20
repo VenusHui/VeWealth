@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { useParams } from 'next/navigation'
-import axios from 'axios'
+import { apiClient } from '../../../lib/apiClient'
 import { Breadcrumb, Segmented, Skeleton, Tag } from 'antd'
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import { getAuthHeader, isAuthenticated } from '../../../lib/auth'
@@ -37,7 +37,7 @@ export default function StrategyDetailPage() {
     const run = async () => {
       setLoading(true)
       try {
-        const resp = await axios.get(`${API_BASE_URL}/api/backtest/strategy-management/${strategyId}`, {
+        const resp = await apiClient.get(`${API_BASE_URL}/api/backtest/strategy-management/${strategyId}`, {
           headers: getAuthHeader(),
         })
         setDetail((resp.data?.data || null) as StrategyManagementDetail | null)

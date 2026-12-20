@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
-import axios from 'axios'
+import { apiClient } from '../lib/apiClient'
 import { Alert } from 'antd'
 import { saveAuth } from '../lib/auth'
 import { getApiBaseUrl } from '../lib/api'
@@ -37,7 +37,7 @@ export default function LoginPage() {
     try {
       setLoading(true)
       setError('')
-      const response = await axios.post(`${API_BASE_URL}/api/auth/register`, {
+      const response = await apiClient.post(`${API_BASE_URL}/api/auth/register`, {
         username: username.trim(),
         password,
         master_key: masterKey.trim(),
@@ -66,7 +66,7 @@ export default function LoginPage() {
     try {
       setLoading(true)
       setError('')
-      const response = await axios.post(`${API_BASE_URL}/api/auth/login`, {
+      const response = await apiClient.post(`${API_BASE_URL}/api/auth/login`, {
         username: username.trim(),
         password,
       })
