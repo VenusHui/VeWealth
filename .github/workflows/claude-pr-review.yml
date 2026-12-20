@@ -1,0 +1,130 @@
+# Claude Code PR Review Bot
+#
+# 自动评审：PR 打开 / 同步新提交 / 标记为 Ready / 重新打开时自动运行（跳过 Draft）。
+# 手动评审：在 PR 评论中输入 `/review` 或 `@claude review` 触发。
+#
+# 使用前需在仓库 Settings -> Secrets and variables -> Actions 中配置以下任一密钥：
+#   - ANTHROPIC_API_KEY        （推荐，团队/组织共享）
+#   - CLAUDE_CODE_OAUTH_TOKEN  （个人订阅，本地执行 `claude setup-token` 生成）
+# 若使用 OAuth Token，请将下方两处 `anthropic_api_key:` 替换为
+# `claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}`。
+#
+# 说明：
+#   - Fork PR 默认跳过（allow_fork_prs 默认 false），避免外部代码获取仓库密钥。
+#   - 评论触发要求评论者拥有仓库写权限（action 内置校验）。
+#   - 仅做评审，禁止编辑文件与 git push。
+
+name: Claude PR Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+  id-token: write
+
+concurrency:
+  group: claude-pr-review-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  auto-review:
+    name: Auto Review PR
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Run Claude Code Review
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          track_progress: true
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+
+            你是 VeWealth 仓库的代码评审机器人。请评审这个 Pull Request。
+
+            先阅读仓库根目录的 CLAUDE.md 和 AGENTS.md，严格遵循其中的约定。重点检查：
+            1. 正确性：逻辑错误、边界条件、空值/异常处理、并发与竞态、回测引擎成交语义与指标计算是否正确。
+            2. 安全：不得硬编码或提交密钥；认证/鉴权是否遗漏 `get_current_user()`；CORS 与输入校验是否合理。
+            3. 部署约束（CLAUDE.md 三大坑）：
+               - 前端页面必须使用 `getApiBaseUrl()`，禁止硬编码 `http://localhost:8001` 或 `NEXT_PUBLIC_API_URL` 回退。
+               - 新增的 Settings 字段必须同步到 backend/app/core/config.py 的 Settings 类（Pydantic v2 `extra="ignore"`）。
+               - 涉及生产配置时检查 CORS_ORIGINS。
+            4. 数据库变更是否通过 Alembic 迁移（backend/alembic/）。
+            5. 测试：后端改动是否有 `backend/tests/` 下的 pytest 覆盖，前端纯逻辑是否有 vitest 覆盖。
+            6. 性能：不必要的重复查询、N+1、热路径开销。
+            7. 代码规范：后端 Black 格式/snake_case；前端 2 空格单引号、ESLint；A股红涨绿跌颜色约定由 `frontend/app/lib/marketColors.ts` 提供。
+
+            输出要求：
+            - 用简洁中文撰写评审意见。
+            - 只报告可操作、有依据的问题，不要复述 CI 已能发现的纯格式问题。
+            - 每条问题标注严重级别（阻塞 / 建议 / 轻微）和 文件:行号，并说明原因与修复建议。
+            - 具体代码问题用 `mcp__github_inline_comment__create_inline_comment`（confirmed: true）发到对应行。
+            - 最后用 `gh pr comment` 发一条简要总结（含总体结论：可合并 / 需修改，以及问题清单）。若没有发现问题，只发一句 LGTM 总结即可。
+          claude_args: |
+            --model claude-sonnet-5
+            --max-turns 20
+            --allowedTools "Read,Grep,Glob,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),mcp__github_inline_comment__create_inline_comment"
+            --disallowedTools "Edit,Write,NotebookEdit,Bash(git push:*)"
+
+  review-on-comment:
+    name: Review PR on Comment
+    if: >
+      github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request != null &&
+      (contains(github.event.comment.body, '/review') ||
+       contains(github.event.comment.body, '@claude review'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Run Claude Code Review
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.issue.number }}
+
+            有维护者在 PR 评论中请求代码评审。当前工作区检出的是默认分支，
+            请使用 `gh pr view ${{ github.event.issue.number }}` 和
+            `gh pr diff ${{ github.event.issue.number }}` 查看该 PR 的改动。
+
+            评审时先阅读仓库根目录的 CLAUDE.md 和 AGENTS.md，严格遵循其中的约定。重点检查：
+            1. 正确性：逻辑错误、边界条件、空值/异常处理、并发与竞态、回测引擎成交语义与指标计算是否正确。
+            2. 安全：不得硬编码或提交密钥；认证/鉴权是否遗漏 `get_current_user()`；CORS 与输入校验是否合理。
+            3. 部署约束（CLAUDE.md 三大坑）：
+               - 前端页面必须使用 `getApiBaseUrl()`，禁止硬编码 `http://localhost:8001` 或 `NEXT_PUBLIC_API_URL` 回退。
+               - 新增的 Settings 字段必须同步到 backend/app/core/config.py 的 Settings 类（Pydantic v2 `extra="ignore"`）。
+               - 涉及生产配置时检查 CORS_ORIGINS。
+            4. 数据库变更是否通过 Alembic 迁移（backend/alembic/）。
+            5. 测试：后端改动是否有 `backend/tests/` 下的 pytest 覆盖，前端纯逻辑是否有 vitest 覆盖。
+            6. 性能：不必要的重复查询、N+1、热路径开销。
+            7. 代码规范：后端 Black 格式/snake_case；前端 2 空格单引号、ESLint；A股红涨绿跌颜色约定由 `frontend/app/lib/marketColors.ts` 提供。
+
+            输出要求：
+            - 用简洁中文撰写评审意见。
+            - 只报告可操作、有依据的问题，不要复述 CI 已能发现的纯格式问题。
+            - 每条问题标注严重级别（阻塞 / 建议 / 轻微）和 文件:行号，并说明原因与修复建议。
+            - 具体代码问题用 `mcp__github_inline_comment__create_inline_comment`（confirmed: true）发到对应行；
+              如果无法定位到具体行，则在总结中用 `文件:行号` 列出。
+            - 最后用 `gh pr comment` 发一条简要总结（含总体结论：可合并 / 需修改，以及问题清单）。若没有发现问题，只发一句 LGTM 总结即可。
+          claude_args: |
+            --model claude-sonnet-5
+            --max-turns 20
+            --allowedTools "Read,Grep,Glob,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),mcp__github_inline_comment__create_inline_comment"
+            --disallowedTools "Edit,Write,NotebookEdit,Bash(git push:*)"
