@@ -67,6 +67,85 @@
   --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
 }
 
+/* ---------- 暗色终端主题 ---------- */
+[data-theme='dark'] {
+  --bg: #0b1220;
+  --panel: #111a2e;
+  --surface-subtle: #0f172a;
+  --border: rgba(148, 163, 184, 0.22);
+  --border-subtle: rgba(148, 163, 184, 0.12);
+  --text: #cbd5e1;
+  --text-strong: #f1f5f9;
+  --text-muted: #94a3b8;
+  --text-dim: #7c8ba1;
+  --brand: #2dd4bf;
+  --brand-strong: #5eead4;
+  --brand-soft: rgba(45, 212, 191, 0.12);
+  --brand-line: rgba(45, 212, 191, 0.28);
+  --up: #f87171;
+  --up-soft: rgba(248, 113, 113, 0.12);
+  --up-border: rgba(248, 113, 113, 0.25);
+  --down: #34d399;
+  --down-soft: rgba(52, 211, 153, 0.12);
+  --warn-bg: rgba(245, 158, 11, 0.12);
+  --warn-border: rgba(245, 158, 11, 0.25);
+  --warn-text: #fbbf24;
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.12);
+  --danger-border: rgba(248, 113, 113, 0.25);
+  --success: #34d399;
+  --success-soft: rgba(52, 211, 153, 0.12);
+  --success-border: rgba(52, 211, 153, 0.25);
+  --shadow: 0 10px 30px -18px rgba(0, 0, 0, 0.6);
+  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 20px -18px rgba(0, 0, 0, 0.5);
+  --shadow-hover: 0 18px 44px -22px rgba(0, 0, 0, 0.65);
+  color-scheme: dark;
+}
+[data-theme='dark'] body {
+  background: var(--bg);
+}
+[data-theme='dark'] .ant-modal-content,
+[data-theme='dark'] .ant-modal-header {
+  background: var(--panel) !important;
+  color: var(--text-strong) !important;
+}
+[data-theme='dark'] .ant-modal-title,
+[data-theme='dark'] .ant-modal-close {
+  color: var(--text-strong) !important;
+}
+[data-theme='dark'] .ant-table-cell-fix-left,
+[data-theme='dark'] .ant-table-cell-fix-right {
+  background: var(--panel) !important;
+}
+[data-theme='dark'] .ant-table,
+[data-theme='dark'] .ant-table-cell,
+[data-theme='dark'] .ant-input,
+[data-theme='dark'] .ant-input-number-input,
+[data-theme='dark'] .ant-select-selection-item,
+[data-theme='dark'] .ant-select-selection-placeholder,
+[data-theme='dark'] .ant-modal-body,
+[data-theme='dark'] .ant-form-item-label > label,
+[data-theme='dark'] .ant-btn-default,
+[data-theme='dark'] .ant-segmented-item-label,
+[data-theme='dark'] .ant-popconfirm-title,
+[data-theme='dark'] .ant-popconfirm-description {
+  color: var(--text-strong) !important;
+}
+[data-theme='dark'] .ant-select-dropdown,
+[data-theme='dark'] .ant-popover-inner,
+[data-theme='dark'] .ant-popover-title,
+[data-theme='dark'] .ant-dropdown-menu {
+  background: var(--panel) !important;
+  color: var(--text-strong) !important;
+}
+[data-theme='dark'] .ant-select-item-option-active:not(.ant-select-item-option-disabled) {
+  background: var(--surface-subtle) !important;
+}
+[data-theme='dark'] .ant-table-wrapper .ant-table-tbody > tr.ant-table-row > td.ant-table-cell-fix-left {
+  background: var(--panel) !important;
+}
+
+
 html {
   scroll-behavior: smooth;
 }
@@ -384,7 +463,7 @@ main {
   justify-content: center;
   border-radius: 0.75rem;
   border: 1px solid var(--border-subtle);
-  background: rgba(255, 255, 255, 0.8);
+  background: var(--panel);
   font-size: 1rem;
   color: var(--brand-strong);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
@@ -474,7 +553,7 @@ main {
   border-radius: var(--radius-control);
   border: 1px solid var(--border);
   padding: 0.7rem 0.9rem;
-  background: #fff;
+  background: var(--panel);
   color: var(--text-strong);
   font-size: 0.875rem;
   transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
@@ -545,7 +624,7 @@ main {
   border-radius: var(--radius-control);
   border: 1px solid var(--border);
   padding: 0.7rem 1rem;
-  background: #fff;
+  background: var(--panel);
   color: var(--text-strong);
   font-size: 0.875rem;
   font-weight: 500;
@@ -621,7 +700,7 @@ main {
 :where(.ant-input-number),
 :where(.ant-select-selector) {
   border-color: var(--border) !important;
-  background: #fff !important;
+  background: var(--panel) !important;
   box-shadow: none !important;
 }
 
@@ -660,7 +739,7 @@ main {
 
 :where(.ant-btn-default) {
   border-color: var(--border) !important;
-  background: #fff !important;
+  background: var(--panel) !important;
 }
 
 :where(.ant-alert) {

@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { clearAuth, getUser, isAuthenticated } from '../lib/auth'
 import { cx } from './ui-shell'
 import BrandMark from './BrandMark'
+import ThemeToggle from './ThemeToggle'
 
 export default function Navbar() {
   const pathname = usePathname()
@@ -77,6 +78,7 @@ export default function Navbar() {
         </nav>
 
         <div className="flex items-center gap-2 md:gap-3">
+          <ThemeToggle />
           <div className="hidden rounded-[var(--radius-control)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2 text-sm text-[var(--text-muted)] md:block">
             {isLoggedIn ? `交易席位 · ${username}` : '访客模式'}
           </div>
