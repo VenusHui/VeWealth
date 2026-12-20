@@ -106,7 +106,6 @@ ENV=prod docker-compose up -d --build               # Production
 - **Backend lint**: Black formatter with 4-space indent; Python modules/functions in `snake_case`
 - **Frontend lint**: Next.js ESLint defaults; existing code uses 2-space indent and single quotes
 - **A-share colors**: Red = price up, green = price down (reverse of Western convention)
-- **PR review bot**: When opening a PR from an Orca session, append `<!-- orca-session: $ORCA_AGENT_SESSION_ID -->` to the PR body so the local review bot can wake the originating session after review. See `scripts/claude-review-bot/README.md`.
 
 ## Branch & Release Flow
 

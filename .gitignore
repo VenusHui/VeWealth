@@ -45,6 +45,3 @@ backend/data/minute_bars/
 # For test
 test.py
 .omx/
-
-__pycache__/
-*.pyc
