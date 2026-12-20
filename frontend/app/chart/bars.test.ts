@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 import type { KlineDataPoint } from '../lib/depthChartUtils'
 import {
   barsToKlines,
+  buildLiveBar,
   buildUpdatedBar,
   computeMAFromBars,
+  currentBarTime,
   computeVWAPFromBars,
   klinesToBars,
   toBeijingTimeParts,
@@ -40,6 +42,34 @@ describe('chart bars', () => {
     const vwap = computeVWAPFromBars(bars)
     expect(vwap).toHaveLength(3)
     expect(vwap[2].value).toBeCloseTo((10 * 100 + 11 * 100 + 12 * 200) / 400)
+  })
+
+  it('does not shift the Beijing calendar date for daily bars across UTC midnight', () => {
+    // 2024-01-02 00:00:00 Beijing == 2024-01-01T16:00:00Z
+    expect(toBeijingTimeParts(1704124800)).toEqual({
+      month: '01',
+      day: '02',
+      hour: '00',
+      minute: '00',
+    })
+  })
+
+  it('opens a fresh bar when the live quote rolls into a new period', () => {
+    const last: Bar = { time: 1704072540, open: 10, high: 10.5, low: 9.9, close: 10.2, volume: 100 }
+    // same minute updates existing bar
+    const same = buildLiveBar(last, 10.8, '1min', (last.time + 5) * 1000)
+    expect(same.time).toBe(last.time)
+    expect(same.high).toBe(10.8)
+    // next minute opens fresh bar with volume reset
+    const next = buildLiveBar(last, 11, '1min', (last.time + 60) * 1000)
+    expect(next).toEqual({ time: last.time + 60, open: 11, high: 11, low: 11, close: 11, volume: 0 })
+  })
+
+  it('computes Beijing-aligned daily and minute bar timestamps', () => {
+    // 2024-01-02 09:37:30 Beijing = 2024-01-02T01:37:30Z
+    const nowMs = Date.UTC(2024, 0, 2, 1, 37, 30)
+    expect(currentBarTime('5min', nowMs)).toBe(Date.UTC(2024, 0, 2, 1, 35, 0) / 1000)
+    expect(currentBarTime('daily', nowMs)).toBe(Date.UTC(2024, 0, 2, 0, 0, 0) / 1000 - 8 * 3600)
   })
 
   it('maps bars back to kline shape for volume profile computation', () => {

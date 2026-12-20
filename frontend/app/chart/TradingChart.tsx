@@ -1,6 +1,6 @@
 'use client'
 
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useRef, type MutableRefObject } from 'react'
 import type {
   CyqInfo,
   KlineDataPoint,
@@ -33,6 +33,8 @@ export interface TradingChartProps {
   className?: string
   onClickPrice?: (price: number) => void
   onCrosshairPrice?: (price: number | null) => void
+  /** 通过 prop 暴露命令式句柄，兼容 next/dynamic（其 ref 会被 Loadable 包装层拦截）。 */
+  handleRef?: MutableRefObject<TradingChartHandle | null>
 }
 
 export interface TradingChartHandle {
@@ -63,6 +65,7 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
   className = 'h-[min(560px,64vh)] w-full',
   onClickPrice,
   onCrosshairPrice,
+  handleRef,
 }, ref) {
   const containerRef = useRef<HTMLDivElement>(null)
   const controllerRef = useRef<ChartController | null>(null)
@@ -81,6 +84,18 @@ const TradingChart = forwardRef<TradingChartHandle, TradingChartProps>(function 
     getLastBar: () => controllerRef.current?.getLastBar() ?? null,
     getController: () => controllerRef.current,
   }), [])
+
+  useEffect(() => {
+    if (!handleRef) return
+    handleRef.current = {
+      updateLastBar: (bar: Bar) => controllerRef.current?.updateLastBar(bar),
+      getLastBar: () => controllerRef.current?.getLastBar() ?? null,
+      getController: () => controllerRef.current,
+    }
+    return () => {
+      handleRef.current = null
+    }
+  }, [handleRef])
 
   hasMoreRef.current = hasMore
   loadingMoreRef.current = loadingMore

@@ -446,7 +446,7 @@ export default function AlertsPage() {
               onChange={(value) => {
                 const next = value as AlertCondition
                 setCondition(next)
-                if (conditionThresholdKind(next) === 'density') setThreshold(0.7)
+                setThreshold(conditionThresholdKind(next) === 'density' ? 0.7 : null)
               }}
               options={ALERT_CONDITIONS.map((item) => ({
                 value: item.value,

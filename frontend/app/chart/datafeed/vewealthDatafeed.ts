@@ -5,7 +5,7 @@
 import { apiGet } from '../../lib/apiClient'
 import type { CyqInfo, KlineDataPoint } from '../../lib/depthChartUtils'
 import { subscribeQuotes } from '../../lib/quoteStore'
-import { buildUpdatedBar } from '../bars'
+import { buildLiveBar } from '../bars'
 import { periodToApi } from '../periods'
 import type {
   BarsResult,
@@ -109,7 +109,7 @@ export function createVeWealthDatafeed(): VeWealthDatafeed {
       return data.cyq_info || null
     },
 
-    subscribeBars({ symbol, getLastBar, onBar, onError }) {
+    subscribeBars({ symbol, period, getLastBar, onBar, onError }) {
       return subscribeQuotes([symbol], (quotes) => {
         try {
           const quote = quotes[symbol]
@@ -117,7 +117,7 @@ export function createVeWealthDatafeed(): VeWealthDatafeed {
           if (!quote || price == null || !Number.isFinite(Number(price))) return
           const lastBar = getLastBar()
           if (!lastBar) return
-          onBar(buildUpdatedBar(lastBar, Number(price)), quote)
+          onBar(buildLiveBar(lastBar, Number(price), period), quote)
         } catch (err) {
           onError?.(err)
         }

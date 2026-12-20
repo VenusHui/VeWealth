@@ -227,6 +227,13 @@ export default function ScreenerPage() {
     if (!name) return
     const preset = presets.find((item) => item.name === name)
     if (!preset) return
+    if (!strategies.some((item) => item.strategy_id === preset.strategyId)) {
+      pendingParamsRef.current = null
+      setSelectedPresetName(undefined)
+      message.warning('该筛选方案引用的策略已不存在，无法应用')
+      return
+    }
+    pendingParamsRef.current = null
     if (preset.strategyId !== strategyId) {
       pendingParamsRef.current = { ...preset.strategyParams }
       setStrategyId(preset.strategyId)

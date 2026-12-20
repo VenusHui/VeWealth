@@ -286,7 +286,7 @@ export default function DepthContent() {
   const [cyqError, setCyqError] = useState('')
   const [crosshairPrice, setCrosshairPrice] = useState<number | null>(null)
 
-  const chartRef = useRef<TradingChartHandle>(null)
+  const chartRef = useRef<TradingChartHandle | null>(null)
   const datasetKey = `${stockCode}|${period}|${adjust}`
   const datasetKeyRef = useRef(datasetKey)
   datasetKeyRef.current = datasetKey
@@ -929,7 +929,7 @@ export default function DepthContent() {
                 {!hasMore && klines.length > 0 ? <span className="text-xs text-[var(--text-dim)]">已到最早数据</span> : null}
               </div>
               <TradingChart
-                ref={chartRef}
+                handleRef={chartRef}
                 klines={klines}
                 volumeProfile={volumeProfile}
                 cyqInfo={cyqInfo}
