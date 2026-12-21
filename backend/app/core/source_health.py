@@ -65,6 +65,8 @@ class SourceState:
     last_success_at: Optional[str] = None
     last_failure_at: Optional[str] = None
     last_error: Optional[str] = None
+    # 最近一次失败的统一错误分类（DataErrorKind.value；成功后清空）
+    last_failure_kind: Optional[str] = None
     last_latency_ms: Optional[float] = None
     avg_latency_ms: Optional[float] = None
     last_checked_at: Optional[str] = None
@@ -88,6 +90,7 @@ class SourceState:
             "last_success_at": self.last_success_at,
             "last_failure_at": self.last_failure_at,
             "last_error": self.last_error,
+            "last_failure_kind": self.last_failure_kind,
             "last_latency_ms": self.last_latency_ms,
             "avg_latency_ms": self.avg_latency_ms,
             "last_checked_at": self.last_checked_at,
@@ -106,6 +109,8 @@ class DegradationEvent:
     detail: Optional[str] = None
     duration_ms: Optional[float] = None
     context: Optional[str] = None
+    # 失败/回退原因的统一分类（DataErrorKind.value）
+    error_kind: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -117,6 +122,7 @@ class DegradationEvent:
             "detail": self.detail,
             "duration_ms": self.duration_ms,
             "context": self.context,
+            "error_kind": self.error_kind,
         }
 
 
@@ -195,10 +201,17 @@ class SourceHealthMonitor:
         duration_ms: Optional[float] = None,
         error: Optional[str] = None,
         context: Optional[str] = None,
+        kind: Optional[Any] = None,
     ) -> None:
-        """记录一次对某数据源的实际请求 / 探针结果。"""
+        """记录一次对某数据源的实际请求 / 探针结果。
+
+        ``kind`` 是统一错误分类（``DataErrorKind`` 或它的字符串 value），失败时写入
+        ``last_failure_kind`` 与降级事件，供 ``/api/health/sources`` 与事件流区分
+        「无数据 / 不可用 / 限流 / 未配置」等原因。
+        """
         self.register_source(source)
         now = _now_iso()
+        kind_value = getattr(kind, "value", kind) if kind is not None else None
         with self._lock:
             st = self._states[source]
             st.total_requests += 1
@@ -220,6 +233,7 @@ class SourceHealthMonitor:
                 st.status = STATUS_UP
                 st.last_success_at = now
                 st.last_error = None
+                st.last_failure_kind = None
                 if was_down:
                     self._emit(
                         DegradationEvent(
@@ -238,6 +252,7 @@ class SourceHealthMonitor:
                 st.status = STATUS_DOWN
                 st.last_failure_at = now
                 st.last_error = error or "unknown error"
+                st.last_failure_kind = kind_value
                 level = (
                     "ERROR"
                     if st.consecutive_failures >= self._fail_threshold
@@ -256,6 +271,7 @@ class SourceHealthMonitor:
                         detail=error,
                         duration_ms=duration_ms,
                         context=context,
+                        error_kind=kind_value,
                     )
                 )
 
@@ -265,8 +281,10 @@ class SourceHealthMonitor:
         fallback_to: str,
         reason: Optional[str] = None,
         context: Optional[str] = None,
+        kind: Optional[Any] = None,
     ) -> None:
         """记录一次从 source 降级到 fallback_to 的回退事件。"""
+        kind_value = getattr(kind, "value", kind) if kind is not None else None
         self._emit(
             DegradationEvent(
                 ts=_now_iso(),
@@ -276,6 +294,7 @@ class SourceHealthMonitor:
                 message=f"数据源 {source} 降级到 {fallback_to}",
                 detail=reason,
                 context=context,
+                error_kind=kind_value,
             )
         )
 
@@ -408,6 +427,7 @@ class SourceHealthMonitor:
                     "total_skipped": st.total_skipped,
                     "success_rate": st.success_rate,
                     "consecutive_failures": st.consecutive_failures,
+                    "last_failure_kind": st.last_failure_kind,
                     "avg_latency_ms": st.avg_latency_ms,
                 }
                 for name, st in sorted(self._states.items())

@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 
 from app.core.source_health import source_monitor
+from app.providers.data_errors import DataErrorKind, classify_exception
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,7 @@ def _http_get_json(url: str, timeout: float = 15, record: bool = True) -> Any:
                 duration_ms=(time.monotonic() - start) * 1000,
                 error=str(e),
                 context=url[:80],
+                kind=classify_exception(e, source="eastmoney").kind,
             )
         logger.error(f"HTTP请求失败 {url[:80]}: {e}")
         raise
@@ -189,6 +191,7 @@ def tencent_quote(codes: list[str], _record: bool = True) -> dict[str, dict]:
                 duration_ms=(time.monotonic() - start) * 1000,
                 error=str(e),
                 context=f"tencent_quote:{len(codes)}",
+                kind=classify_exception(e, source="tencent").kind,
             )
         logger.error(f"腾讯行情请求失败: {e}")
         return {}
@@ -233,6 +236,7 @@ def tencent_quote(codes: list[str], _record: bool = True) -> dict[str, dict]:
             duration_ms=(time.monotonic() - start) * 1000,
             error=None if result else "腾讯行情返回空或解析失败",
             context=f"tencent_quote:{len(codes)}",
+            kind=None if result else DataErrorKind.NO_DATA,
         )
     return result
 
@@ -317,6 +321,7 @@ def tencent_minute_bars(
                 duration_ms=(time.monotonic() - start) * 1000,
                 error=str(e),
                 context=f"tencent_mkline:{api_period}",
+                kind=classify_exception(e, source="tencent").kind,
             )
         logger.warning(f"腾讯分钟K线请求失败 {symbol} {api_period}: {e}")
         return []
@@ -330,6 +335,7 @@ def tencent_minute_bars(
             duration_ms=(time.monotonic() - start) * 1000,
             error=None if bars else "腾讯分钟K线返回空或解析失败",
             context=f"tencent_mkline:{api_period}",
+            kind=None if bars else DataErrorKind.NO_DATA,
         )
     return bars
 
@@ -430,6 +436,7 @@ def eastmoney_kline(
     end: str = "",
     fqt: str = "0",
     timeout: float = 15,
+    raise_errors: bool = False,
 ) -> Optional[pd.DataFrame]:
     """Fetch K-line data (daily or minute) from Eastmoney push2his.
 
@@ -441,10 +448,12 @@ def eastmoney_kline(
         fqt: Adjust. "0"=none, "1"=qfq, "2"=hfq.
         timeout: 单次 HTTP 超时（秒）。调用方有整体预算时应按剩余预算传入，否则
             固定的 15s 会让上层预算失效（VEW-62 评审 ①）。
+        raise_errors: 为 True 时把请求/解析异常归类为 ``DataError`` 抛出，供路由层
+            区分「源故障」与「市场无数据」；为 False 时保持返回 ``None`` 的旧行为。
 
     Returns:
         DataFrame with columns [datetime, open, close, high, low, volume, amount]
-        or None on failure.
+        or None on failure/empty.
     """
     params = {
         "secid": _to_secid(code),
@@ -465,6 +474,10 @@ def eastmoney_kline(
             return None
     except Exception as e:
         logger.error(f"东财K线请求失败 {code}: {e}")
+        if raise_errors:
+            raise classify_exception(
+                e, source="eastmoney", context=f"kline:{code}:{klt}"
+            ) from e
         return None
 
     rows = []
@@ -522,7 +535,10 @@ def eastmoney_ping(code: str = "000001", timeout: int = 10) -> bool:
 
 
 def eastmoney_trends2(
-    code: str, ndays: int = 5, timeout: float = 15
+    code: str,
+    ndays: int = 5,
+    timeout: float = 15,
+    raise_errors: bool = False,
 ) -> Optional[pd.DataFrame]:
     """Fetch 1-minute trend data from Eastmoney trends2 endpoint.
 
@@ -534,10 +550,12 @@ def eastmoney_trends2(
         ndays: Number of recent trading days to fetch (max ~5).
         timeout: 单次 HTTP 超时（秒）。调用方有整体预算时应按剩余预算传入，否则
             固定的 15s 会让上层预算失效（VEW-62 评审 ①）。
+        raise_errors: 为 True 时把请求/解析异常归类为 ``DataError`` 抛出；为 False
+            时保持返回 ``None`` 的旧行为。
 
     Returns:
         DataFrame with columns [datetime, open, close, high, low, volume, amount]
-        or None on failure.
+        or None on failure/empty.
     """
     params = {
         "secid": _to_secid(code),
@@ -556,6 +574,10 @@ def eastmoney_trends2(
             return None
     except Exception as e:
         logger.error(f"东财分时数据请求失败 {code}: {e}")
+        if raise_errors:
+            raise classify_exception(
+                e, source="eastmoney", context=f"trends2:{code}"
+            ) from e
         return None
 
     rows = []

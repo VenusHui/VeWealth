@@ -6,6 +6,7 @@
                           另含 mootdx 的**分周期**健康档案（mirror_periods，VEW-70）
 - GET /api/health/metrics 按数据源聚合的监控指标
 - GET /api/health/events  最近的降级事件（失败 / 回退 / 恢复）
+- GET /api/health/routes  数据源能力路由表（各能力的源优先级与 NO_DATA 策略）
 """
 
 from fastapi import APIRouter, Query
@@ -13,6 +14,7 @@ from fastapi import APIRouter, Query
 from app.core.source_health import source_monitor
 from app.providers.mirror_health import mirror_health
 from app.providers.probes import run_all_probes
+from app.providers.routing import routes_snapshot
 
 router = APIRouter(prefix="/health", tags=["health"])
 
@@ -59,3 +61,9 @@ def health_events(
 ):
     """最近的降级事件（新 → 旧）。"""
     return {"events": source_monitor.events_recent(limit)}
+
+
+@router.get("/routes")
+def data_routes():
+    """数据源能力路由表：每个能力的源优先级与 ``fallback_on_no_data`` 策略。"""
+    return {"routes": routes_snapshot()}
