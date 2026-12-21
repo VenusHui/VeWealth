@@ -566,6 +566,52 @@ class ProviderRoutingTests(unittest.TestCase):
                 )
             self.assertEqual(cfg_ctx.exception.kind, DataErrorKind.NOT_CONFIGURED)
 
+    def test_fetch_daily_tushare_empty_and_non_retryable_do_not_retry(self):
+        with mock.patch.multiple(
+            "app.providers.astock_provider.settings",
+            TUSHARE_ENABLED=True,
+            TUSHARE_TOKEN="test-token",
+        ), mock.patch.object(ap, "ts") as mock_ts, mock.patch.object(
+            ap._tushare_daily_rate_limiter, "acquire"
+        ), mock.patch.object(
+            ap.time, "sleep"
+        ) as sleep:
+            mock_ts.pro_bar.return_value = pd.DataFrame()
+            with self.assertRaises(DataError) as empty_ctx:
+                self.provider._fetch_daily_tushare(
+                    "000001", "20260101", "20260110", "qfq", 2, raise_errors=True
+                )
+            self.assertEqual(empty_ctx.exception.kind, DataErrorKind.NO_DATA)
+            self.assertEqual(mock_ts.pro_bar.call_count, 1)
+            sleep.assert_not_called()
+
+            mock_ts.pro_bar.reset_mock()
+            mock_ts.pro_bar.side_effect = RuntimeError("invalid token")
+            with self.assertRaises(DataError) as auth_ctx:
+                self.provider._fetch_daily_tushare(
+                    "000001", "20260101", "20260110", "qfq", 2, raise_errors=True
+                )
+            self.assertEqual(auth_ctx.exception.kind, DataErrorKind.REJECTED)
+            self.assertEqual(mock_ts.pro_bar.call_count, 1)
+            sleep.assert_not_called()
+
+    def test_try_tushare_outer_exception_uses_tushare_classification(self):
+        with mock.patch.object(
+            ap.AStockDataProvider, "_fetch_kline_mootdx", return_value=None
+        ), mock.patch(
+            "app.providers.astock_provider.eastmoney_kline", return_value=None
+        ), mock.patch.object(
+            ap.AStockDataProvider,
+            "_fetch_daily_tushare",
+            side_effect=RuntimeError("抱歉，您每分钟最多访问该接口1次"),
+        ):
+            result = self.provider.fetch_daily_data_with_meta(
+                "000001", "20260101", "20260110", max_retries=0
+            )
+        self.assertIsNone(result.df)
+        self.assertEqual(result.provenance.failure_kind, "rate_limited")
+        self.assertEqual(result.provenance.failures[-1]["kind"], "rate_limited")
+
     def test_daily_retry_gating_by_error_kind(self):
         for retryable in (
             TimeoutError("timeout"),

@@ -1847,8 +1847,8 @@ class AStockDataProvider(MarketDataProvider):
             except DataError:
                 raise
             except Exception as exc:  # noqa: BLE001 - 统一交给错误分类
-                raise classify_exception(
-                    exc, source="tushare", context=f"daily:{stock_code}"
+                raise _classify_tushare_error(
+                    exc, stock_code=stock_code, context=f"daily:{stock_code}"
                 ) from exc
             if df is not None and not df.empty:
                 return df
@@ -2048,8 +2048,14 @@ class AStockDataProvider(MarketDataProvider):
                         "成交额": "amount",
                     }
                 )
+            except DataError:
+                # 例如 raise_errors=True 时的空数据 NO_DATA：不是可重试的源故障。
+                raise
             except Exception as e:
-                if attempt <= max_retries:
+                classified = _classify_tushare_error(
+                    e, stock_code=stock_code, context=f"tushare:{stock_code}"
+                )
+                if attempt <= max_retries and is_retryable(classified.kind):
                     logger.warning(
                         f"Tushare 获取股票 {stock_code} 日线失败(第{attempt}次重试): {e}"
                     )
@@ -2057,9 +2063,7 @@ class AStockDataProvider(MarketDataProvider):
                     continue
                 logger.error(f"Tushare 获取股票 {stock_code} 日线失败: {e}")
                 if raise_errors:
-                    raise _classify_tushare_error(
-                        e, stock_code=stock_code, context=f"tushare:{stock_code}"
-                    ) from e
+                    raise classified from e
                 return None
         return None
 
