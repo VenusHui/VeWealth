@@ -1435,6 +1435,48 @@ _FREQ_MAP = {
 }
 
 
+def _classify_tushare_error(
+    error: BaseException, *, stock_code: str = "", context: str = ""
+) -> DataError:
+    """把 Tushare 异常归类为 DataError；按常见返回文案细分限流/配额/权限。"""
+    err = classify_exception(
+        error,
+        source="tushare",
+        context=context or (f"tushare:{stock_code}" if stock_code else ""),
+    )
+    if err.kind != DataErrorKind.UNAVAILABLE:
+        return err
+    text = str(error).lower()
+    if any(
+        token in text
+        for token in ("每分钟", "访问频率", "too many requests", "rate limit", "429")
+    ):
+        return DataError(
+            DataErrorKind.RATE_LIMITED,
+            err.message,
+            source="tushare",
+            details=err.details,
+        )
+    if any(token in text for token in ("积分", "配额", "quota")):
+        return DataError(
+            DataErrorKind.QUOTA,
+            err.message,
+            source="tushare",
+            details=err.details,
+        )
+    if any(
+        token in text
+        for token in ("token", "权限", "unauthorized", "forbidden", "认证")
+    ):
+        return DataError(
+            DataErrorKind.REJECTED,
+            err.message,
+            source="tushare",
+            details=err.details,
+        )
+    return err
+
+
 def _mootdx_get_bars_page(client, stock_code, freq, start, page_size):
     """Fetch one mootdx page, overriding the market for BSE 920xxx codes.
 
@@ -1793,13 +1835,21 @@ class AStockDataProvider(MarketDataProvider):
             raise last_error
 
         def try_tushare() -> pd.DataFrame:
-            df = self._fetch_daily_tushare(
-                stock_code=stock_code,
-                start_date=start_date,
-                end_date=end_date,
-                adjust=adjust,
-                max_retries=settings.TUSHARE_RETRY_TIMES,
-            )
+            try:
+                df = self._fetch_daily_tushare(
+                    stock_code=stock_code,
+                    start_date=start_date,
+                    end_date=end_date,
+                    adjust=adjust,
+                    max_retries=settings.TUSHARE_RETRY_TIMES,
+                    raise_errors=True,
+                )
+            except DataError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - 统一交给错误分类
+                raise classify_exception(
+                    exc, source="tushare", context=f"daily:{stock_code}"
+                ) from exc
             if df is not None and not df.empty:
                 return df
             if not settings.TUSHARE_ENABLED or not settings.TUSHARE_TOKEN or ts is None:
@@ -1808,9 +1858,11 @@ class AStockDataProvider(MarketDataProvider):
                     "Tushare 未启用 / 未配置 token / 依赖未安装",
                     source="tushare",
                 )
+            # ``_fetch_daily_tushare(raise_errors=True)`` 已区分空结果与异常；
+            # 这里只兜底被测试替身/旧实现吞掉分类的 None，不能当成市场无数据。
             raise DataError(
-                DataErrorKind.NO_DATA,
-                "Tushare 无数据或请求失败",
+                DataErrorKind.UNAVAILABLE,
+                "Tushare 未返回数据且未给出失败分类",
                 source="tushare",
             )
 
@@ -1894,14 +1946,33 @@ class AStockDataProvider(MarketDataProvider):
         end_date: str,
         adjust: str,
         max_retries: int,
+        raise_errors: bool = False,
     ) -> Optional[pd.DataFrame]:
         if not settings.TUSHARE_ENABLED:
+            if raise_errors:
+                raise DataError(
+                    DataErrorKind.NOT_CONFIGURED,
+                    "Tushare 未启用",
+                    source="tushare",
+                )
             return None
         if not settings.TUSHARE_TOKEN:
             logger.warning("Tushare 未配置 token，跳过备源")
+            if raise_errors:
+                raise DataError(
+                    DataErrorKind.NOT_CONFIGURED,
+                    "Tushare 未配置 token",
+                    source="tushare",
+                )
             return None
         if ts is None:
             logger.warning("tushare 依赖未安装，跳过备源")
+            if raise_errors:
+                raise DataError(
+                    DataErrorKind.NOT_CONFIGURED,
+                    "tushare 依赖未安装",
+                    source="tushare",
+                )
             return None
 
         ts_code = self._to_tushare_code(stock_code)
@@ -1923,6 +1994,12 @@ class AStockDataProvider(MarketDataProvider):
                     end_date=end_date,
                 )
                 if df is None or df.empty:
+                    if raise_errors:
+                        raise DataError(
+                            DataErrorKind.NO_DATA,
+                            "Tushare 返回空数据",
+                            source="tushare",
+                        )
                     return None
 
                 actual_adjust = ""
@@ -1979,6 +2056,10 @@ class AStockDataProvider(MarketDataProvider):
                     time.sleep(0.8 * attempt)
                     continue
                 logger.error(f"Tushare 获取股票 {stock_code} 日线失败: {e}")
+                if raise_errors:
+                    raise _classify_tushare_error(
+                        e, stock_code=stock_code, context=f"tushare:{stock_code}"
+                    ) from e
                 return None
         return None
 
@@ -2060,6 +2141,9 @@ class AStockDataProvider(MarketDataProvider):
                 count=page_size,
                 timeout=_bounded_tencent_timeout(deadline),
             )
+            request_error = getattr(raw, "error", None)
+            if request_error is not None:
+                raise request_error
             if not raw:
                 break
 
@@ -2320,7 +2404,9 @@ class AStockDataProvider(MarketDataProvider):
     def fetch_realtime_data(self) -> Optional[pd.DataFrame]:
         def try_eastmoney() -> pd.DataFrame:
             try:
-                df = eastmoney_all_stocks()
+                df = eastmoney_all_stocks(raise_errors=True)
+            except DataError:
+                raise
             except Exception as exc:  # noqa: BLE001 - 统一交给错误分类
                 raise classify_exception(
                     exc, source="eastmoney", context="realtime:all"
@@ -2500,7 +2586,9 @@ class AStockDataProvider(MarketDataProvider):
 
         def try_eastmoney() -> pd.DataFrame:
             try:
-                df = eastmoney_cyq(code=stock_code, fqt=fqt)
+                df = eastmoney_cyq(code=stock_code, fqt=fqt, raise_errors=True)
+            except DataError:
+                raise
             except Exception as exc:  # noqa: BLE001 - 统一交给错误分类
                 raise classify_exception(
                     exc, source="eastmoney", context=f"cyq:{stock_code}"

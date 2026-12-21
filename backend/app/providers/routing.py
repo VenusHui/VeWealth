@@ -117,11 +117,7 @@ class RoutedResult(Generic[T]):
         if self.kind == DataErrorKind.INVALID:
             return f"数据请求无效: {detail}" if detail else "数据请求无效"
         if self.kind == DataErrorKind.NO_DATA:
-            return (
-                f"全部数据源无数据或失败: {detail}"
-                if detail
-                else "全部数据源无数据或失败"
-            )
+            return f"全部数据源无数据: {detail}" if detail else "全部数据源无数据"
         return (
             f"全部数据源不可用或失败: {detail}" if detail else "全部数据源不可用或失败"
         )
@@ -235,10 +231,14 @@ def route(
         )
     if any(f.kind == DataErrorKind.INVALID for f in failures):
         final_kind = DataErrorKind.INVALID
-    elif any(f.kind == DataErrorKind.NO_DATA for f in failures):
-        final_kind = DataErrorKind.NO_DATA
     else:
-        final_kind = failures[-1].kind
+        # 只有整条链路都明确回答 NO_DATA 时才算「市场无数据」；只要还存在源侧失败
+        # （不可用 / 限流 / 未配置等），就不能把整条链路伪装成无数据（以最后一个
+        # 非 NO_DATA 失败为准）。
+        source_failures = [f for f in failures if f.kind != DataErrorKind.NO_DATA]
+        final_kind = (
+            source_failures[-1].kind if source_failures else DataErrorKind.NO_DATA
+        )
     notes = [f"数据源 {f.describe()}" for f in failures]
     if stopped and final_kind == DataErrorKind.NO_DATA:
         notes.append("单源明确无数据，按能力策略终止回退")

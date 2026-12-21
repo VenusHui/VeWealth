@@ -19,7 +19,7 @@ import numpy as np
 import pandas as pd
 
 from app.core.source_health import source_monitor
-from app.providers.data_errors import DataErrorKind, classify_exception
+from app.providers.data_errors import DataError, DataErrorKind, classify_exception
 
 logger = logging.getLogger(__name__)
 
@@ -277,6 +277,18 @@ def _tencent_symbol(code: str) -> str:
     return f"{get_prefix(s)}{s}"
 
 
+class TencentMinuteBars(list):
+    """腾讯分钟 K 线列表。
+
+    失败时仍返回空列表（保持旧调用方 ``list`` 契约），同时通过 ``error`` 属性
+    携带统一分类后的 :class:`DataError`，供路由层区分「请求失败」与「无数据」。
+    """
+
+    def __init__(self, items=(), error: Optional[DataError] = None):
+        super().__init__(items)
+        self.error = error
+
+
 def tencent_minute_bars(
     code: str,
     period: str,
@@ -316,6 +328,9 @@ def tencent_minute_bars(
         resp = urllib.request.urlopen(req, timeout=timeout)
         data = json.loads(resp.read().decode("utf-8", "ignore"))
     except Exception as e:
+        err = classify_exception(
+            e, source="tencent", context=f"tencent_mkline:{api_period}"
+        )
         if _record:
             source_monitor.record_attempt(
                 "tencent",
@@ -323,10 +338,10 @@ def tencent_minute_bars(
                 duration_ms=(time.monotonic() - start) * 1000,
                 error=str(e),
                 context=f"tencent_mkline:{api_period}",
-                kind=classify_exception(e, source="tencent").kind,
+                kind=err.kind,
             )
         logger.warning(f"腾讯分钟K线请求失败 {symbol} {api_period}: {e}")
-        return []
+        return TencentMinuteBars(error=err)
 
     node = (data.get("data") or {}).get(symbol) or {}
     bars = node.get(api_period) or []
@@ -339,7 +354,7 @@ def tencent_minute_bars(
             context=f"tencent_mkline:{api_period}",
             kind=None if bars else DataErrorKind.NO_DATA,
         )
-    return bars
+    return TencentMinuteBars(bars)
 
 
 def tencent_minute_frame(bars: list[list[Any]]) -> Optional[pd.DataFrame]:
@@ -470,10 +485,27 @@ def eastmoney_kline(
     try:
         url = _build_url(KLINE_URL, params)
         d = _http_get_json(url, timeout=timeout)
-        klines = (d.get("data") or {}).get("klines") or []
+        if not isinstance(d, dict):
+            raise ValueError("东财 K 线响应不是 JSON 对象")
+        rc = d.get("rc")
+        data = d.get("data")
+        if rc not in (None, 0) and not data:
+            message = f"东财 K 线接口返回 rc={rc}"
+            logger.warning(f"股票 {code} {message} (klt={klt})")
+            if raise_errors:
+                raise DataError(
+                    DataErrorKind.UNAVAILABLE,
+                    message,
+                    source="eastmoney",
+                    details={"rc": rc},
+                )
+            return None
+        klines = (data or {}).get("klines") or []
         if not klines:
             logger.warning(f"股票 {code} K线数据为空 (klt={klt})")
             return None
+    except DataError:
+        raise
     except Exception as e:
         logger.error(f"东财K线请求失败 {code}: {e}")
         if raise_errors:
@@ -570,10 +602,27 @@ def eastmoney_trends2(
     try:
         url = _build_url(TRENDS2_URL, params)
         d = _http_get_json(url, timeout=timeout)
-        trends = (d.get("data") or {}).get("trends") or []
+        if not isinstance(d, dict):
+            raise ValueError("东财分时响应不是 JSON 对象")
+        rc = d.get("rc")
+        data = d.get("data")
+        if rc not in (None, 0) and not data:
+            message = f"东财分时接口返回 rc={rc}"
+            logger.warning(f"股票 {code} {message}")
+            if raise_errors:
+                raise DataError(
+                    DataErrorKind.UNAVAILABLE,
+                    message,
+                    source="eastmoney",
+                    details={"rc": rc},
+                )
+            return None
+        trends = (data or {}).get("trends") or []
         if not trends:
             logger.warning(f"股票 {code} 分时数据为空")
             return None
+    except DataError:
+        raise
     except Exception as e:
         logger.error(f"东财分时数据请求失败 {code}: {e}")
         if raise_errors:
@@ -619,7 +668,11 @@ def eastmoney_trends2(
 
 
 def _fetch_clist_page(
-    fs: str, fields: str, pn: int, pz: int = 500
+    fs: str,
+    fields: str,
+    pn: int,
+    pz: int = 500,
+    raise_errors: bool = False,
 ) -> tuple[list[dict], int]:
     """Fetch one page of clist/get results. Returns (rows, total_count)."""
     params = {
@@ -637,19 +690,42 @@ def _fetch_clist_page(
     try:
         url = _build_url(CLIST_URL, params)
         d = _http_get_json(url, timeout=30)
+        if not isinstance(d, dict):
+            raise ValueError("东财列表响应不是 JSON 对象")
+        rc = d.get("rc")
         data = d.get("data") or {}
+        if rc not in (None, 0) and not data:
+            message = f"东财列表接口返回 rc={rc}"
+            logger.warning(f"{message} (pn={pn})")
+            if raise_errors:
+                raise DataError(
+                    DataErrorKind.UNAVAILABLE,
+                    message,
+                    source="eastmoney",
+                    details={"rc": rc},
+                )
+            return [], 0
         return data.get("diff") or [], data.get("total", 0)
+    except DataError:
+        raise
     except Exception as e:
         logger.error(f"东财列表请求失败 (pn={pn}): {e}")
+        if raise_errors:
+            raise classify_exception(
+                e, source="eastmoney", context=f"clist:{pn}"
+            ) from e
         return [], 0
 
 
-def _paginate_clist(fs: str, fields: str, pz: int = 500):
+def _paginate_clist(fs: str, fields: str, pz: int = 500, raise_errors: bool = False):
     """Yield (rows, total) tuples from clist/get, one page at a time."""
     pn = 1
     fetched = 0
     while True:
-        rows, total = _fetch_clist_page(fs, fields, pn, pz)
+        if raise_errors:
+            rows, total = _fetch_clist_page(fs, fields, pn, pz, raise_errors=True)
+        else:
+            rows, total = _fetch_clist_page(fs, fields, pn, pz)
         if not rows:
             break
         yield rows, total
@@ -666,7 +742,7 @@ _all_stocks_cache: Optional[tuple[float, pd.DataFrame]] = None
 _all_stocks_cache_lock = threading.Lock()
 
 
-def eastmoney_all_stocks() -> Optional[pd.DataFrame]:
+def eastmoney_all_stocks(raise_errors: bool = False) -> Optional[pd.DataFrame]:
     """Fetch all A-share real-time quotes (code, name, price).
 
     Uses Eastmoney clist/get with the full A-share filter, paginated.
@@ -683,11 +759,22 @@ def eastmoney_all_stocks() -> Optional[pd.DataFrame]:
             return _all_stocks_cache[1].copy()
 
     all_rows: list[dict] = []
-    for rows, _total in _paginate_clist(A_SHARE_FILTER, "f2,f12,f14"):
+    pages = (
+        _paginate_clist(A_SHARE_FILTER, "f2,f12,f14", raise_errors=True)
+        if raise_errors
+        else _paginate_clist(A_SHARE_FILTER, "f2,f12,f14")
+    )
+    for rows, _total in pages:
         all_rows.extend(rows)
 
     if not all_rows:
         logger.warning("全市场实时行情数据为空")
+        if raise_errors:
+            raise DataError(
+                DataErrorKind.NO_DATA,
+                "全市场实时行情数据为空",
+                source="eastmoney",
+            )
         return None
 
     df = pd.DataFrame(all_rows)
@@ -744,7 +831,9 @@ def _normalize_cyq_row(row: dict) -> dict[str, Any]:
     }
 
 
-def _cyq_from_kline(code: str, fqt: str) -> Optional[pd.DataFrame]:
+def _cyq_from_kline(
+    code: str, fqt: str, raise_errors: bool = False
+) -> Optional[pd.DataFrame]:
     """Compute chip distribution locally from 210 daily K-line bars.
 
     This replicates AKShare's JavaScript CYQCalculator algorithm in pure
@@ -766,12 +855,39 @@ def _cyq_from_kline(code: str, fqt: str) -> Optional[pd.DataFrame]:
     try:
         url = _build_url(KLINE_URL, params)
         d = _http_get_json(url, timeout=15)
-        klines = (d.get("data") or {}).get("klines") or []
+        if not isinstance(d, dict):
+            raise ValueError("东财 CYQ K 线响应不是 JSON 对象")
+        rc = d.get("rc")
+        data = d.get("data")
+        if rc not in (None, 0) and not data:
+            message = f"东财 CYQ K 线接口返回 rc={rc}"
+            logger.warning(f"股票 {code} {message}")
+            if raise_errors:
+                raise DataError(
+                    DataErrorKind.UNAVAILABLE,
+                    message,
+                    source="eastmoney",
+                    details={"rc": rc},
+                )
+            return None
+        klines = (data or {}).get("klines") or []
+    except DataError:
+        raise
     except Exception as e:
         logger.error(f"CYQ K线数据请求失败 {code}: {e}")
+        if raise_errors:
+            raise classify_exception(
+                e, source="eastmoney", context=f"cyq_kline:{code}"
+            ) from e
         return None
 
     if len(klines) < 2:
+        if raise_errors:
+            raise DataError(
+                DataErrorKind.NO_DATA,
+                "东财 CYQ K 线不足 2 根",
+                source="eastmoney",
+            )
         return None
 
     dates, opens, closes, highs, lows, turnovers = [], [], [], [], [], []
@@ -790,6 +906,12 @@ def _cyq_from_kline(code: str, fqt: str) -> Optional[pd.DataFrame]:
             continue
 
     if len(dates) < 2:
+        if raise_errors:
+            raise DataError(
+                DataErrorKind.NO_DATA,
+                "东财 CYQ K 线无有效行",
+                source="eastmoney",
+            )
         return None
 
     n = len(dates)
@@ -839,6 +961,12 @@ def _cyq_from_kline(code: str, fqt: str) -> Optional[pd.DataFrame]:
             xdata[j] += vol * turnover_rate / total_range * bin_width
 
     if xdata.sum() == 0:
+        if raise_errors:
+            raise DataError(
+                DataErrorKind.NO_DATA,
+                "东财 CYQ 筹码分布无有效成交量",
+                source="eastmoney",
+            )
         return None
 
     current_close = arr_close[-1]
@@ -888,10 +1016,20 @@ def _cyq_from_kline(code: str, fqt: str) -> Optional[pd.DataFrame]:
             }
         )
 
-    return pd.DataFrame(rows) if rows else None
+    if not rows:
+        if raise_errors:
+            raise DataError(
+                DataErrorKind.NO_DATA,
+                "东财 CYQ 无有效结果",
+                source="eastmoney",
+            )
+        return None
+    return pd.DataFrame(rows)
 
 
-def eastmoney_cyq(code: str, fqt: str = "0") -> Optional[pd.DataFrame]:
+def eastmoney_cyq(
+    code: str, fqt: str = "0", raise_errors: bool = False
+) -> Optional[pd.DataFrame]:
     """Fetch chip distribution (CYQ) data.
 
     Tries the Eastmoney CYQ HTTP endpoint first.  Falls back to local
@@ -901,10 +1039,14 @@ def eastmoney_cyq(code: str, fqt: str = "0") -> Optional[pd.DataFrame]:
     Args:
         code: 6-digit stock code.
         fqt: Adjust. "0"=none, "1"=qfq, "2"=hfq.
+        raise_errors: 为 True 时把请求/解析失败归类为 ``DataError`` 抛出（空结果
+            仅在端点与本地 K 线均无数据时判为 ``NO_DATA``）；为 False 时保持返回
+            ``None`` 的旧行为。
 
     Returns:
         DataFrame with CYQ columns or None on failure.
     """
+    endpoint_error: Optional[DataError] = None
     try:
         cyq_api = "https://push2.eastmoney.com/api/qt/stock/cyq/get"
         params = {
@@ -914,8 +1056,19 @@ def eastmoney_cyq(code: str, fqt: str = "0") -> Optional[pd.DataFrame]:
         }
         url = _build_url(cyq_api, params)
         d = _http_get_json(url, timeout=10)
+        if not isinstance(d, dict):
+            raise ValueError("东财 CYQ 响应不是 JSON 对象")
+        rc = d.get("rc")
         data = d.get("data")
-        if data:
+        if rc not in (None, 0) and not data:
+            endpoint_error = DataError(
+                DataErrorKind.UNAVAILABLE,
+                f"东财 CYQ 接口返回 rc={rc}",
+                source="eastmoney",
+                details={"rc": rc},
+            )
+            logger.info(f"东财CYQ端点返回错误 rc={rc}，回退本地计算 {code}")
+        elif data:
             # Response format may vary; try common patterns
             cyq_rows = data if isinstance(data, list) else data.get("cyq") or []
             if cyq_rows and isinstance(cyq_rows, list) and len(cyq_rows) > 0:
@@ -923,6 +1076,31 @@ def eastmoney_cyq(code: str, fqt: str = "0") -> Optional[pd.DataFrame]:
                 if normalized:
                     return pd.DataFrame(normalized)
     except Exception as e:
+        endpoint_error = classify_exception(
+            e, source="eastmoney", context=f"cyq:{code}"
+        )
         logger.info(f"东财CYQ端点不可用，回退本地计算 {code}: {e}")
 
-    return _cyq_from_kline(code, fqt)
+    try:
+        fallback = _cyq_from_kline(code, fqt, raise_errors=raise_errors)
+    except DataError as fallback_error:
+        # 端点已明确失败（网络/限流等）而本地 K 线又空时，不能让空结果的
+        # NO_DATA 盖掉端点故障。
+        if (
+            raise_errors
+            and endpoint_error is not None
+            and fallback_error.kind == DataErrorKind.NO_DATA
+        ):
+            raise endpoint_error from None
+        raise
+    if fallback is not None:
+        return fallback
+    if raise_errors:
+        if endpoint_error is not None:
+            raise endpoint_error
+        raise DataError(
+            DataErrorKind.NO_DATA,
+            "东财 CYQ 无数据",
+            source="eastmoney",
+        )
+    return None

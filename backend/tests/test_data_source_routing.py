@@ -257,7 +257,7 @@ class RouteTests(unittest.TestCase):
             [DataErrorKind.NOT_CONFIGURED, DataErrorKind.NOT_CONFIGURED],
         )
 
-    def test_failure_kind_priority_and_reason(self):
+    def test_source_failure_not_masked_by_no_data(self):
         def mootdx():
             raise DataError(DataErrorKind.UNAVAILABLE, "mirror dead", source="mootdx")
 
@@ -272,11 +272,32 @@ class RouteTests(unittest.TestCase):
             {"mootdx": mootdx, "eastmoney": eastmoney, "tushare": tushare},
         )
         self.assertFalse(result.ok)
-        # 有源明确回答 NO_DATA 时，整体失败类型取 NO_DATA（而非最后一个源的未配置）
-        self.assertEqual(result.kind, DataErrorKind.NO_DATA)
-        self.assertIn("无数据", result.failure_reason())
+        # 混合了源侧失败时不能把整条链路报成「市场无数据」，取最后一个非 NO_DATA 失败
+        self.assertEqual(result.kind, DataErrorKind.NOT_CONFIGURED)
+        self.assertNotEqual(result.kind, DataErrorKind.NO_DATA)
+        self.assertIn("不可用", result.failure_reason())
+        self.assertNotIn("全部数据源无数据", result.failure_reason())
         self.assertEqual(result.attempted_sources, ["mootdx", "eastmoney", "tushare"])
         self.assertEqual(len(result.failures), 3)
+
+    def test_all_no_data_yields_no_data(self):
+        def fail(source):
+            def handler():
+                raise DataError(DataErrorKind.NO_DATA, "empty", source=source)
+
+            return handler
+
+        result = route(
+            DataCapability.DAILY,
+            {
+                "mootdx": fail("mootdx"),
+                "eastmoney": fail("eastmoney"),
+                "tushare": fail("tushare"),
+            },
+        )
+        self.assertFalse(result.ok)
+        self.assertEqual(result.kind, DataErrorKind.NO_DATA)
+        self.assertIn("无数据", result.failure_reason())
 
     def test_last_fallback_kind_when_no_invalid_or_no_data(self):
         def mootdx():
@@ -403,8 +424,9 @@ class ProviderRoutingTests(unittest.TestCase):
             )
         self.assertIsNone(result.df)
         prov = result.provenance
-        self.assertEqual(prov.failure_kind, "no_data")
-        self.assertIn("无数据", prov.failure_reason)
+        self.assertEqual(prov.failure_kind, "not_configured")
+        self.assertNotEqual(prov.failure_kind, "no_data")
+        self.assertIn("不可用", prov.failure_reason)
         self.assertEqual(prov.attempted_sources, ["mootdx", "eastmoney", "tushare"])
         self.assertEqual(
             [f["kind"] for f in prov.failures],
@@ -474,6 +496,216 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertEqual(df.attrs["source"], "mootdx")
         self.assertEqual(df.attrs["source_failures"][0]["kind"], "no_data")
 
+    def test_daily_tushare_configured_request_failure_is_not_no_data(self):
+        with mock.patch.object(
+            ap.AStockDataProvider, "_fetch_kline_mootdx", return_value=None
+        ), mock.patch(
+            "app.providers.astock_provider.eastmoney_kline",
+            side_effect=DataError(
+                DataErrorKind.UNAVAILABLE, "eastmoney down", source="eastmoney"
+            ),
+        ), mock.patch.multiple(
+            "app.providers.astock_provider.settings",
+            TUSHARE_ENABLED=True,
+            TUSHARE_TOKEN="test-token",
+            TUSHARE_RETRY_TIMES=0,
+        ), mock.patch.object(
+            ap, "ts"
+        ) as mock_ts, mock.patch.object(
+            ap.time, "sleep"
+        ):
+            mock_ts.pro_bar.side_effect = RuntimeError("network boom")
+            result = self.provider.fetch_daily_data_with_meta(
+                "000001", "20260101", "20260110", max_retries=0
+            )
+        self.assertIsNone(result.df)
+        prov = result.provenance
+        self.assertNotEqual(prov.failure_kind, "no_data")
+        self.assertEqual(prov.failure_kind, "unavailable")
+        self.assertEqual(prov.failures[-1]["source"], "tushare")
+        self.assertEqual(prov.failures[-1]["kind"], "unavailable")
+        self.assertEqual(prov.attempted_sources, ["mootdx", "eastmoney", "tushare"])
+
+    def test_fetch_daily_tushare_raise_errors_classifies_empty_and_failures(self):
+        with mock.patch.multiple(
+            "app.providers.astock_provider.settings",
+            TUSHARE_ENABLED=True,
+            TUSHARE_TOKEN="test-token",
+        ), mock.patch.object(ap, "ts") as mock_ts, mock.patch.object(ap.time, "sleep"):
+            mock_ts.pro_bar.return_value = pd.DataFrame()
+            with self.assertRaises(DataError) as empty_ctx:
+                self.provider._fetch_daily_tushare(
+                    "000001", "20260101", "20260110", "qfq", 0, raise_errors=True
+                )
+            self.assertEqual(empty_ctx.exception.kind, DataErrorKind.NO_DATA)
+
+            mock_ts.pro_bar.side_effect = RuntimeError(
+                "抱歉，您每分钟最多访问该接口1次"
+            )
+            with self.assertRaises(DataError) as rate_ctx:
+                self.provider._fetch_daily_tushare(
+                    "000001", "20260101", "20260110", "qfq", 0, raise_errors=True
+                )
+            self.assertEqual(rate_ctx.exception.kind, DataErrorKind.RATE_LIMITED)
+
+            mock_ts.pro_bar.side_effect = RuntimeError("invalid token")
+            with self.assertRaises(DataError) as auth_ctx:
+                self.provider._fetch_daily_tushare(
+                    "000001", "20260101", "20260110", "qfq", 0, raise_errors=True
+                )
+            self.assertEqual(auth_ctx.exception.kind, DataErrorKind.REJECTED)
+
+        with mock.patch.multiple(
+            "app.providers.astock_provider.settings",
+            TUSHARE_ENABLED=False,
+            TUSHARE_TOKEN="",
+        ):
+            with self.assertRaises(DataError) as cfg_ctx:
+                self.provider._fetch_daily_tushare(
+                    "000001", "20260101", "20260110", "qfq", 0, raise_errors=True
+                )
+            self.assertEqual(cfg_ctx.exception.kind, DataErrorKind.NOT_CONFIGURED)
+
+    def test_daily_retry_gating_by_error_kind(self):
+        for retryable in (
+            TimeoutError("timeout"),
+            DataError(DataErrorKind.RATE_LIMITED, "429", source="eastmoney"),
+        ):
+            with mock.patch.object(
+                ap.AStockDataProvider, "_fetch_kline_mootdx", return_value=None
+            ), mock.patch(
+                "app.providers.astock_provider.eastmoney_kline",
+                side_effect=[retryable, _daily_df()],
+            ) as em, mock.patch.object(
+                ap.time, "sleep"
+            ) as sleep:
+                result = self.provider.fetch_daily_data_with_meta(
+                    "000001", "20260101", "20260110", max_retries=1
+                )
+            self.assertEqual(result.provenance.source, "eastmoney")
+            self.assertEqual(em.call_count, 2)
+            self.assertTrue(sleep.called)
+
+        for non_retryable in (
+            DataError(DataErrorKind.NO_DATA, "empty", source="eastmoney"),
+            DataError(DataErrorKind.REJECTED, "403", source="eastmoney"),
+        ):
+            with mock.patch.object(
+                ap.AStockDataProvider, "_fetch_kline_mootdx", return_value=None
+            ), mock.patch(
+                "app.providers.astock_provider.eastmoney_kline",
+                side_effect=[non_retryable, _daily_df()],
+            ) as em, mock.patch.object(
+                ap.AStockDataProvider, "_fetch_daily_tushare", return_value=_daily_df()
+            ), mock.patch.object(
+                ap.time, "sleep"
+            ) as sleep:
+                result = self.provider.fetch_daily_data_with_meta(
+                    "000001", "20260101", "20260110", max_retries=2
+                )
+            self.assertEqual(result.provenance.source, "tushare")
+            self.assertEqual(em.call_count, 1)
+            sleep.assert_not_called()
+
+    def test_minute_retry_gating_by_error_kind(self):
+        with mock.patch.object(
+            ap.AStockDataProvider, "_fetch_kline_mootdx", return_value=None
+        ), mock.patch(
+            "app.providers.astock_provider.eastmoney_kline",
+            side_effect=[TimeoutError("timeout"), _minute_df()],
+        ) as em, mock.patch.object(
+            ap.time, "sleep"
+        ):
+            result = self.provider.fetch_minute_data(
+                "000001",
+                start_datetime="2026-09-30 09:00:00",
+                end_datetime="2026-09-30 16:00:00",
+                period="5",
+            )
+        self.assertIsNotNone(result)
+        self.assertEqual(result.attrs["source"], "eastmoney")
+        self.assertEqual(em.call_count, 2)
+
+        with mock.patch.object(
+            ap.AStockDataProvider, "_fetch_kline_mootdx", return_value=None
+        ), mock.patch(
+            "app.providers.astock_provider.eastmoney_kline",
+            side_effect=[
+                DataError(DataErrorKind.NO_DATA, "empty", source="eastmoney"),
+                _minute_df(),
+            ],
+        ) as em, mock.patch.object(
+            ap.AStockDataProvider, "_fetch_kline_tencent", return_value=_minute_df()
+        ), mock.patch.object(
+            ap.time, "sleep"
+        ) as sleep:
+            result = self.provider.fetch_minute_data(
+                "000001",
+                start_datetime="2026-09-30 09:00:00",
+                end_datetime="2026-09-30 16:00:00",
+                period="5",
+            )
+        self.assertIsNotNone(result)
+        self.assertEqual(result.attrs["source"], "tencent")
+        self.assertEqual(em.call_count, 1)
+        sleep.assert_not_called()
+
+    def test_tencent_minute_request_error_is_classified_not_empty(self):
+        with mock.patch.object(
+            ad.urllib.request, "urlopen", side_effect=OSError("network down")
+        ):
+            bars = ad.tencent_minute_bars("000001", "m5", _record=False)
+        self.assertIsNotNone(bars.error)
+        self.assertEqual(bars.error.kind, DataErrorKind.UNAVAILABLE)
+
+        with mock.patch.object(
+            ap,
+            "tencent_minute_bars",
+            return_value=ad.TencentMinuteBars(
+                error=DataError(DataErrorKind.RATE_LIMITED, "429", source="tencent")
+            ),
+        ):
+            with self.assertRaises(DataError) as ctx:
+                self.provider._fetch_kline_tencent(
+                    "000001", period="5", start_date="", end_date="", count=10
+                )
+        self.assertEqual(ctx.exception.kind, DataErrorKind.RATE_LIMITED)
+
+    def test_eastmoney_rc_error_is_classified(self):
+        with mock.patch.object(
+            ad, "_http_get_json", return_value={"rc": 102, "data": None}
+        ):
+            with self.assertRaises(DataError) as kline_ctx:
+                ad.eastmoney_kline("000001", raise_errors=True)
+            self.assertEqual(kline_ctx.exception.kind, DataErrorKind.UNAVAILABLE)
+            self.assertEqual(kline_ctx.exception.details["rc"], 102)
+            self.assertIsNone(ad.eastmoney_kline("000001"))
+
+            with self.assertRaises(DataError) as trends_ctx:
+                ad.eastmoney_trends2("000001", raise_errors=True)
+            self.assertEqual(trends_ctx.exception.kind, DataErrorKind.UNAVAILABLE)
+            self.assertIsNone(ad.eastmoney_trends2("000001"))
+
+    def test_eastmoney_all_stocks_raise_errors_classifies_transport_failure(self):
+        ad._all_stocks_cache = None
+        try:
+            with mock.patch.object(
+                ad, "_http_get_json", side_effect=OSError("network down")
+            ):
+                with self.assertRaises(DataError) as ctx:
+                    ad.eastmoney_all_stocks(raise_errors=True)
+            self.assertEqual(ctx.exception.kind, DataErrorKind.UNAVAILABLE)
+        finally:
+            ad._all_stocks_cache = None
+
+    def test_eastmoney_cyq_raise_errors_classifies_transport_failure(self):
+        with mock.patch.object(
+            ad, "_http_get_json", side_effect=OSError("network down")
+        ):
+            with self.assertRaises(DataError) as ctx:
+                ad.eastmoney_cyq("000001", raise_errors=True)
+        self.assertEqual(ctx.exception.kind, DataErrorKind.UNAVAILABLE)
+
     def test_eastmoney_raise_errors_classifies_transport_failure(self):
         with mock.patch.object(
             ad, "_http_get_json", side_effect=urllib.error.URLError("down")
@@ -484,6 +716,42 @@ class ProviderRoutingTests(unittest.TestCase):
             self.assertEqual(ctx.exception.source, "eastmoney")
 
             self.assertIsNone(ad.eastmoney_kline("000001"))
+
+
+class StockServiceFallbackTests(unittest.TestCase):
+    def setUp(self):
+        from app.services.stock_service import StockService
+
+        self.service = StockService()
+        self.service.provider = mock.Mock()
+
+    def test_data_error_preserves_source_kind_and_attempts(self):
+        self.service.provider.fetch_daily_data_with_meta.side_effect = DataError(
+            DataErrorKind.RATE_LIMITED, "429 from eastmoney", source="eastmoney"
+        )
+        result = self.service.get_daily_data_with_meta(
+            "000001", "2026-01-01", "2026-01-10"
+        )
+        self.assertTrue(result.df.empty)
+        prov = result.provenance
+        self.assertEqual(prov.failure_kind, "rate_limited")
+        self.assertEqual(prov.failure_reason, "429 from eastmoney")
+        self.assertEqual(prov.attempted_sources, ["eastmoney"])
+        self.assertEqual(prov.failures[0]["source"], "eastmoney")
+        self.assertEqual(prov.failures[0]["kind"], "rate_limited")
+
+    def test_generic_exception_uses_provider_source(self):
+        self.service.provider.fetch_daily_data_with_meta.side_effect = RuntimeError(
+            "boom"
+        )
+        result = self.service.get_daily_data_with_meta(
+            "000001", "2026-01-01", "2026-01-10"
+        )
+        prov = result.provenance
+        self.assertEqual(prov.failure_kind, "unavailable")
+        self.assertEqual(prov.attempted_sources, ["provider"])
+        self.assertEqual(prov.failures[0]["source"], "provider")
+        self.assertEqual(prov.failure_reason, "boom")
 
 
 if __name__ == "__main__":

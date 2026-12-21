@@ -355,11 +355,12 @@ class StockService:
             )
         except Exception as e:
             logger.error(f"获取日线数据失败: {str(e)}")
-            kind = (
-                e.kind
+            err = (
+                e
                 if isinstance(e, DataError)
-                else classify_exception(e, source="provider").kind
+                else classify_exception(e, source="provider")
             )
+            source = err.source or "provider"
             return DailyDataResult(
                 df=pd.DataFrame(columns=_EMPTY_DAILY_COLUMNS),
                 provenance=DataProvenance(
@@ -367,13 +368,14 @@ class StockService:
                     adjustment=adjust,
                     requested_start=start_date,
                     requested_end=end_date,
-                    failure_reason=str(e),
-                    failure_kind=kind.value,
+                    failure_reason=err.message,
+                    failure_kind=err.kind.value,
+                    attempted_sources=[source],
                     failures=[
                         {
-                            "source": "provider",
-                            "kind": kind.value,
-                            "message": str(e),
+                            "source": source,
+                            "kind": err.kind.value,
+                            "message": err.message,
                         }
                     ],
                 ),
