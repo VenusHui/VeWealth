@@ -127,10 +127,12 @@ _REALTIME_RENAME = {
 def get_prefix(code: str) -> str:
     """6-digit code to market prefix: sh / sz / bj."""
     code = str(code).zfill(6)
+    # 北交所代码（4xxxxx / 8xxxxx / 920xxx）必须先于 9 开头的沪市判断，
+    # 否则 920xxx 会被误判为 sh，腾讯行情/分钟线静默返回空。
+    if code.startswith(("4", "8", "92")):
+        return "bj"
     if code.startswith(("6", "9")):
         return "sh"
-    if code.startswith("8"):
-        return "bj"
     return "sz"
 
 

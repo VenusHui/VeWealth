@@ -85,6 +85,8 @@ class Settings(BaseSettings):
     TUSHARE_TOKEN: str = ""
     TUSHARE_TIMEOUT: int = 30
     TUSHARE_RETRY_TIMES: int = 2
+    # 日线接口免费额度约 50 次/分钟；主动节流（默认 45）避免并发扫描撞限。
+    TUSHARE_DAILY_MAX_CALLS_PER_MINUTE: int = 45
     # adj_factor 接口配额极低（5次/天 + 1次/分钟 + 1次/小时），qfq/hfq 日线依赖它。
     # 通过缓存 + 配额管理避免常规请求撞限；耗尽时降级为非复权（VEW-55）。
     TUSHARE_ADJ_FACTOR_DAILY_QUOTA: int = 5

@@ -1435,6 +1435,61 @@ _FREQ_MAP = {
 }
 
 
+def _mootdx_get_bars_page(client, stock_code, freq, start, page_size):
+    """Fetch one mootdx page, overriding the market for BSE 920xxx codes.
+
+    mootdx 内置 ``get_stock_market`` 把 9 开头的代码一律判为沪市，北交所新代码
+    920xxx 因此被发往错误市场并静默返回空。这里对 920xxx 直接调用底层
+    ``TdxHq_API.get_security_bars(market=MARKET_BJ, ...)``，用 ``to_data`` 归一化
+    成与 ``client.bars`` 相同的 DataFrame。
+    """
+    code = str(stock_code).zfill(6)
+    if code.startswith("920"):
+        api = getattr(client, "client", None)
+        if api is not None and hasattr(api, "get_security_bars"):
+            from mootdx.consts import MARKET_BJ
+            from mootdx.quotes import to_data
+
+            raw = api.get_security_bars(
+                int(freq), int(MARKET_BJ), code, int(start), int(page_size)
+            )
+            return to_data(raw, symbol=code)
+    return client.bars(
+        symbol=stock_code,
+        frequency=freq,
+        start=start,
+        offset=page_size,
+    )
+
+
+class _TushareDailyRateLimiter:
+    """Tushare 日线接口的进程级节流器（免费账号约 50 次/分钟）。
+
+    全市场扫描会以多线程并发回退到 Tushare；不做节流时会在同一分钟内打出
+    远超配额的请求，导致大量股票取数失败。这里按「最小启动间隔」在锁内预约
+    时间片、锁外 sleep，既保证不超额，也不会阻塞其他数据源的取数。
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._next_allowed = 0.0
+
+    def acquire(self, max_calls_per_minute: int) -> None:
+        if max_calls_per_minute <= 0:
+            return
+        interval = 60.0 / float(max_calls_per_minute)
+        with self._lock:
+            now = time.monotonic()
+            scheduled = max(now, self._next_allowed)
+            self._next_allowed = scheduled + interval
+        delay = scheduled - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+
+
+_tushare_daily_rate_limiter = _TushareDailyRateLimiter()
+
+
 class AStockDataProvider(MarketDataProvider):
     """Data provider using mootdx TCP (primary) with Eastmoney/Tushare fallbacks.
 
@@ -1516,11 +1571,8 @@ class AStockDataProvider(MarketDataProvider):
                             f"mootdx K线取数 {stock_code} 超过取数预算, 提前返回"
                         )
                         break
-                    klines = client.bars(
-                        symbol=stock_code,
-                        frequency=freq,
-                        start=offset,
-                        offset=page_size,
+                    klines = _mootdx_get_bars_page(
+                        client, stock_code, freq, offset, page_size
                     )
                     if klines is None or klines.empty:
                         # An empty first page at offset=0 can mean either a dead mirror
@@ -1829,6 +1881,8 @@ class AStockDataProvider(MarketDataProvider):
     @staticmethod
     def _to_tushare_code(stock_code: str) -> str:
         code = str(stock_code).zfill(6)
+        if code.startswith(("4", "8", "92")):
+            return f"{code}.BJ"
         if code.startswith(("5", "6", "9")):
             return f"{code}.SH"
         return f"{code}.SZ"
@@ -1854,6 +1908,9 @@ class AStockDataProvider(MarketDataProvider):
         adj = adjust if adjust in {"qfq", "hfq"} else None
 
         for attempt in range(1, max_retries + 2):
+            _tushare_daily_rate_limiter.acquire(
+                int(getattr(settings, "TUSHARE_DAILY_MAX_CALLS_PER_MINUTE", 45))
+            )
             try:
                 ts.set_token(settings.TUSHARE_TOKEN)
                 # 始终先取非复权：pro_bar(adj=...) 对 qfq/hfq 会内部调用 adj_factor，

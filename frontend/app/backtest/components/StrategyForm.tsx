@@ -269,6 +269,7 @@ export function StrategyForm({
         freshness={freshness}
         costConfig={entry === 'backtest' ? costConfig : undefined}
         hasSymbols={inputSymbols.length > 0}
+        hasBoardSelection={boardFilters.length > 0}
       />
     </div>
   )
@@ -388,6 +389,7 @@ function SubmitPreview({
   freshness,
   costConfig,
   hasSymbols,
+  hasBoardSelection,
 }: {
   entry: 'backtest' | 'screener'
   stockCount: number
@@ -397,6 +399,7 @@ function SubmitPreview({
   freshness: ReturnType<typeof checkDataFreshness> | null
   costConfig?: CostConfig
   hasSymbols: boolean
+  hasBoardSelection: boolean
 }) {
   return (
     <div className="rounded-[var(--radius-card)] border border-[rgba(59,130,246,0.18)] bg-[rgba(239,246,255,0.7)] p-5">
@@ -421,10 +424,17 @@ function SubmitPreview({
         {costConfig ? <PreviewRow label="成本摘要" value={buildCostSummary(costConfig)} wide /> : null}
       </div>
       {entry === 'backtest' && stockCount === 0 && !hasSymbols ? (
-        <p className="mt-3 text-xs text-[var(--warn-text)]">当前股票池为空，将不会回测任何标的，请先填写股票代码或选择板块/自定义股票池。</p>
+        <p className="mt-3 text-xs text-[var(--warn-text)]">
+          {hasBoardSelection
+            ? '当前股票池统计为空，请稍后重试或检查数据源连接。'
+            : '当前股票池为空，将不会回测任何标的，请先填写股票代码或选择板块/自定义股票池。'}
+        </p>
       ) : null}
-      {entry === 'screener' && stockCount === 0 ? (
+      {entry === 'screener' && !hasBoardSelection ? (
         <p className="mt-3 text-xs text-[var(--warn-text)]">当前未选择任何板块，将不会扫描任何标的。</p>
+      ) : null}
+      {entry === 'screener' && hasBoardSelection && stockCount === 0 ? (
+        <p className="mt-3 text-xs text-[var(--warn-text)]">当前股票池统计为空，请稍后重试或检查数据源连接。</p>
       ) : null}
     </div>
   )

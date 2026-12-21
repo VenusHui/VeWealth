@@ -183,6 +183,7 @@ class StockService:
                 "887",
                 "888",
                 "889",
+                "920",
             )
         ):
             return "bse"

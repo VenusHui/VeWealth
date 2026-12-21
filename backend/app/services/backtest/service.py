@@ -54,25 +54,35 @@ class BacktestService:
         返回 (df, effective_start_date)。df 含 start_date 之前的 warmup bar。
         """
         min_bars = self._history_min_bars(strategy_id)
+        start_dt = datetime.strptime(start_date, "%Y-%m-%d")
+        end_dt = datetime.strptime(end_date, "%Y-%m-%d")
+        # 日线源（mootdx）按「最新一根往旧」返回 count 根，再在本地按 date 区间过滤。
+        # 若回测结束日早于今天，固定 500 根会被过滤掉 end_date 之后的大段行情，
+        # 导致 warmup 起点覆盖不到（行为上表现为「行情覆盖不完整」缺口警告）。
+        # 因此 count 需要覆盖 eff_start ~ max(end_date, today) 整段，而不仅是回测区间。
+        anchor_dt = max(end_dt, datetime.now())
+
         if min_bars <= 0:
-            df, _, _ = stock_service.get_daily_data(symbol, start_date, end_date)
+            span_days = max((anchor_dt - start_dt).days, 0)
+            count = max(500, int(span_days / 1.4) + 50)
+            df, _, _ = stock_service.get_daily_data(
+                symbol, start_date, end_date, count=count
+            )
             return df, start_date
 
         warmup_bars = min_bars + WARMUP_BUFFER_BARS
         cal_days = int(warmup_bars * _CALENDAR_FACTOR)
-        eff_start = (
-            datetime.strptime(start_date, "%Y-%m-%d") - timedelta(days=cal_days)
-        ).strftime("%Y-%m-%d")
+        eff_start_dt = start_dt - timedelta(days=cal_days)
+        eff_start = eff_start_dt.strftime("%Y-%m-%d")
 
-        run_span_days = max(
-            0,
-            (
-                datetime.strptime(end_date, "%Y-%m-%d")
-                - datetime.strptime(start_date, "%Y-%m-%d")
-            ).days,
-        )
+        run_span_days = max((end_dt - start_dt).days, 0)
         run_span_bars = int(run_span_days / 1.4)
-        count = max(500, warmup_bars + run_span_bars + 50)
+        anchor_span_days = max((anchor_dt - eff_start_dt).days, 0)
+        count = max(
+            500,
+            warmup_bars + run_span_bars + 50,
+            int(anchor_span_days / 1.4) + 50,
+        )
 
         df, _, _ = stock_service.get_daily_data(
             symbol, eff_start, end_date, count=count
@@ -173,12 +183,34 @@ class BacktestService:
             return text[:10]
         return None
 
+    def _get_static_universe_stats(self) -> dict[str, Any]:
+        """维表为空时按静态清单统计，与 stock_service 的静态兜底口径保持一致。"""
+        counts = {"main": 0, "gem": 0, "star": 0, "bse": 0}
+        for code in stock_service._load_static_symbols():
+            board = stock_service._detect_board(code)
+            if board in counts:
+                counts[board] += 1
+        total = sum(counts.values())
+        return {
+            "total_active": total,
+            "st_active": 0,
+            "non_st_active": total,
+            "by_board": dict(counts),
+            "by_board_exclude_st": dict(counts),
+            "defaults": {
+                "boards": ["main"],
+                "exclude_st": True,
+            },
+        }
+
     def get_universe_stats(self, db: Session) -> dict[str, Any]:
         base_query = db.query(SecurityUniverse).filter(
             SecurityUniverse.is_active.is_(True)
         )
 
         total = base_query.count()
+        if total == 0:
+            return self._get_static_universe_stats()
         st_total = base_query.filter(SecurityUniverse.is_st.is_(True)).count()
 
         board_rows = (
@@ -367,25 +399,35 @@ class BacktestService:
         以 trade_start 切片，避免 warmup 污染净值/交易。
         """
         min_bars = self._history_min_bars(strategy_id)
+        start_dt = datetime.strptime(start_date, "%Y-%m-%d")
+        end_dt = datetime.strptime(end_date, "%Y-%m-%d")
+        # 日线源（mootdx）按「最新一根往旧」返回 count 根，再在本地按 date 区间过滤。
+        # 若回测结束日早于今天，固定 500 根会被过滤掉 end_date 之后的大段行情，
+        # 导致 warmup 起点覆盖不到（行为上表现为「行情覆盖不完整」缺口警告）。
+        # 因此 count 需要覆盖 eff_start ~ max(end_date, today) 整段，而不仅是回测区间。
+        anchor_dt = max(end_dt, datetime.now())
+
         if min_bars <= 0:
-            df, _, _ = stock_service.get_daily_data(symbol, start_date, end_date)
+            span_days = max((anchor_dt - start_dt).days, 0)
+            count = max(500, int(span_days / 1.4) + 50)
+            df, _, _ = stock_service.get_daily_data(
+                symbol, start_date, end_date, count=count
+            )
             return df, start_date
 
         warmup_bars = min_bars + WARMUP_BUFFER_BARS
         cal_days = int(warmup_bars * _CALENDAR_FACTOR)
-        eff_start = (
-            datetime.strptime(start_date, "%Y-%m-%d") - timedelta(days=cal_days)
-        ).strftime("%Y-%m-%d")
+        eff_start_dt = start_dt - timedelta(days=cal_days)
+        eff_start = eff_start_dt.strftime("%Y-%m-%d")
 
-        run_span_days = max(
-            0,
-            (
-                datetime.strptime(end_date, "%Y-%m-%d")
-                - datetime.strptime(start_date, "%Y-%m-%d")
-            ).days,
-        )
+        run_span_days = max((end_dt - start_dt).days, 0)
         run_span_bars = int(run_span_days / 1.4)
-        count = max(500, warmup_bars + run_span_bars + 50)
+        anchor_span_days = max((anchor_dt - eff_start_dt).days, 0)
+        count = max(
+            500,
+            warmup_bars + run_span_bars + 50,
+            int(anchor_span_days / 1.4) + 50,
+        )
 
         df, _, _ = stock_service.get_daily_data(
             symbol, eff_start, end_date, count=count

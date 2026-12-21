@@ -391,7 +391,8 @@ class WarmupTradeStartJointTests(unittest.TestCase):
         # GMM min_history_bars=250，回拉 int((250+30)*1.6)=448 自然日
         self.assertLess(effective_start, "2026-01-05")
         self.assertEqual(captured["start_date"], effective_start)
-        self.assertEqual(captured["count"], 500)
+        # count 需覆盖 eff_start 到 today 的整段（日线源按最新往旧返回），至少 500。
+        self.assertGreaterEqual(captured["count"], 500)
         self.assertGreaterEqual(len(df), 250)
 
     def test_run_portfolio_trade_start_skips_pre_start_orders_keeps_first_day(self):
