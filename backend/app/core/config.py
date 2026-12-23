@@ -105,6 +105,10 @@ class Settings(BaseSettings):
     # 后台任务并发上限（选股与回测共享的有界 worker 池）
     MAX_TASK_WORKERS: int = 4
 
+    # 回测候选生成并行进程数。0 表示自动：min(8, max(1, cpu_count - 1))；
+    # 设为 1 可关闭多进程（调试/测试/低资源环境）。
+    BACKTEST_SCAN_WORKERS: int = 0
+
     # 定时任务配置
     SCHEDULER_ENABLED: bool = True
     DATA_COLLECT_CRON: str = "0 20 * * 1-5"  # 每周一到周五的20:00执行
