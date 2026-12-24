@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.schemas.stock import StockSearchResult
 from app.utils.data_processor import DataProcessor
 from app.providers import get_data_provider
+from app.providers.data_errors import DataError, classify_exception
 from app.providers.provenance import DailyDataResult, DataProvenance
 from app.providers.astock_data import tencent_quote, eastmoney_stock_info
 from app.core.config import settings
@@ -182,6 +183,7 @@ class StockService:
                 "887",
                 "888",
                 "889",
+                "920",
             )
         ):
             return "bse"
@@ -353,6 +355,12 @@ class StockService:
             )
         except Exception as e:
             logger.error(f"获取日线数据失败: {str(e)}")
+            err = (
+                e
+                if isinstance(e, DataError)
+                else classify_exception(e, source="provider")
+            )
+            source = err.source or "provider"
             return DailyDataResult(
                 df=pd.DataFrame(columns=_EMPTY_DAILY_COLUMNS),
                 provenance=DataProvenance(
@@ -360,7 +368,16 @@ class StockService:
                     adjustment=adjust,
                     requested_start=start_date,
                     requested_end=end_date,
-                    failure_reason=str(e),
+                    failure_reason=err.message,
+                    failure_kind=err.kind.value,
+                    attempted_sources=[source],
+                    failures=[
+                        {
+                            "source": source,
+                            "kind": err.kind.value,
+                            "message": err.message,
+                        }
+                    ],
                 ),
             )
 

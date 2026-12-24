@@ -85,6 +85,8 @@ class Settings(BaseSettings):
     TUSHARE_TOKEN: str = ""
     TUSHARE_TIMEOUT: int = 30
     TUSHARE_RETRY_TIMES: int = 2
+    # 日线接口免费额度约 50 次/分钟；主动节流（默认 45）避免并发扫描撞限。
+    TUSHARE_DAILY_MAX_CALLS_PER_MINUTE: int = 45
     # adj_factor 接口配额极低（5次/天 + 1次/分钟 + 1次/小时），qfq/hfq 日线依赖它。
     # 通过缓存 + 配额管理避免常规请求撞限；耗尽时降级为非复权（VEW-55）。
     TUSHARE_ADJ_FACTOR_DAILY_QUOTA: int = 5
@@ -102,6 +104,10 @@ class Settings(BaseSettings):
 
     # 后台任务并发上限（选股与回测共享的有界 worker 池）
     MAX_TASK_WORKERS: int = 4
+
+    # 回测候选生成并行进程数。0 表示自动：min(8, max(1, cpu_count - 1))；
+    # 设为 1 可关闭多进程（调试/测试/低资源环境）。
+    BACKTEST_SCAN_WORKERS: int = 0
 
     # 定时任务配置
     SCHEDULER_ENABLED: bool = True

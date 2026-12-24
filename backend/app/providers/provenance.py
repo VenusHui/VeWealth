@@ -7,8 +7,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Optional
+from dataclasses import dataclass, field
+from typing import Any, Optional
 
 import pandas as pd
 
@@ -30,6 +30,14 @@ class DataProvenance:
     # 本地复权所用 adj_factor 的缓存日期（YYYY-MM-DD），用于感知因子陈旧（VEW-55）
     adjust_factor_date: Optional[str] = None
     failure_reason: Optional[str] = None  # None 表示成功；否则为失败/无数据原因
+    # 统一错误分类（app.providers.data_errors.DataErrorKind 的 value；成功时为 None）
+    failure_kind: Optional[str] = None
+    # 按尝试顺序记录的路由链（失败源 + 成功源）
+    attempted_sources: list[str] = field(default_factory=list)
+    # 每个失败源的 {source, kind, message, details?}，供排障与可观测接口消费
+    failures: list[dict[str, Any]] = field(default_factory=list)
+    # 回退说明（数据源 X=kind: message），成功与失败都可能带
+    notes: list[str] = field(default_factory=list)
 
 
 @dataclass

@@ -66,17 +66,17 @@ def _detect_board(code: str) -> str:
         return "gem"
     if code.startswith("688"):
         return "star"
-    if code.startswith(("4", "8")):
+    if code.startswith(("4", "8", "92")):
         return "bse"
     return "main"
 
 
 def _detect_market(code: str) -> str:
     code = str(code).zfill(6)
+    if code.startswith(("4", "8", "92")):
+        return "BJ"
     if code.startswith(("6", "9")):
         return "SH"
-    if code.startswith(("4", "8")):
-        return "BJ"
     return "SZ"
 
 

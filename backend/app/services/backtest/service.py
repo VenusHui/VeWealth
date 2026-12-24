@@ -2,13 +2,18 @@
 
 from collections import defaultdict, deque
 from datetime import datetime, timedelta
+import logging
+import multiprocessing
+import os
 import re
+import threading
 from typing import Any, Callable
 
 import pandas as pd
 from sqlalchemy import func
 from sqlalchemy.orm import Session, load_only
 
+from app.core.config import settings
 from app.models.backtest import BacktestRun, BacktestRound
 from app.models.backtest_job import BacktestJob
 from app.models.security_universe import SecurityUniverse
@@ -29,10 +34,135 @@ from app.services.backtest.registry import (
 from app.services.stock_service import stock_service
 from app.services import universe_service
 
+logger = logging.getLogger(__name__)
+
 #: 在 min_history_bars 之上追加的 warmup 缓冲（覆盖滚动指标首段/重拟合）
 WARMUP_BUFFER_BARS = 30
 #: 交易日约占自然日比例，用于把 bar 数换算成回拉自然日（含节假日冗余）
 _CALENDAR_FACTOR = 1.6
+
+# ---------------------------------------------------------------------------
+# 候选生成多进程 worker
+#
+# 只并行“策略计算”这一步；行情获取仍在主进程串行执行（数据源共享 TCP 连接/
+# 配额状态，跨进程并行取数既容易触发限流，也不安全）。worker 通过池 initializer
+# 接收 strategy/params，任务只传 (索引, 代码, DataFrame)，结果回传候选 DataFrame
+# 或错误文本，主进程按原始代码顺序统一校验/告警，保证输出与串行路径一致。
+# ---------------------------------------------------------------------------
+
+_SCAN_WORKER_STRATEGY: Any = None
+_SCAN_WORKER_PARAMS: dict[str, Any] = {}
+_SCAN_WORKER_THREADPOOL_LIMITER: Any = None
+
+#: 单只股票候选计算超时；超时视为进程池异常并回退串行，避免 worker 硬崩溃时无限挂起。
+SCAN_TASK_TIMEOUT_SECONDS = 120.0
+#: 进程池健康检查超时（捕获 initializer / 模块导入失败导致的 worker 反复退出）。
+SCAN_WORKER_PING_TIMEOUT_SECONDS = 15.0
+
+_SCAN_BUDGET_LOCK = threading.Lock()
+_SCAN_ACTIVE_WORKERS = 0
+
+
+class _ScanPoolError(RuntimeError):
+    """候选生成进程池异常（worker 崩溃/超时），调用方据此回退串行。"""
+
+
+def _init_scan_worker(strategy: Any, params: dict[str, Any]) -> None:
+    global _SCAN_WORKER_STRATEGY, _SCAN_WORKER_PARAMS, _SCAN_WORKER_THREADPOOL_LIMITER
+    _SCAN_WORKER_STRATEGY = strategy
+    _SCAN_WORKER_PARAMS = params
+    # 即使 BLAS 已在主进程加载，也在子进程里再限制一次线程数，避免多进程
+    # 各自再开满 BLAS 线程导致 CPU 过载。
+    try:
+        import numpy  # noqa: F401
+        import sklearn  # noqa: F401
+        from threadpoolctl import threadpool_limits
+
+        _SCAN_WORKER_THREADPOOL_LIMITER = threadpool_limits(limits=1)
+    except Exception:
+        _SCAN_WORKER_THREADPOOL_LIMITER = None
+
+
+def _scan_worker_ping() -> bool:
+    return True
+
+
+def _scan_symbol_worker(item: tuple[int, str, pd.DataFrame]):
+    idx, symbol, work = item
+    try:
+        candidates = _SCAN_WORKER_STRATEGY.generate_candidates(
+            work, _SCAN_WORKER_PARAMS
+        )
+        return idx, symbol, candidates, None
+    except Exception as exc:
+        return idx, symbol, None, str(exc)
+
+
+def _get_scan_mp_context():
+    """优先 forkserver（从干净单线程 server fork，避免多线程进程 fork 死锁），
+    其次 spawn，最后才回退 fork。"""
+    methods = multiprocessing.get_all_start_methods()
+    for name in ("forkserver", "spawn", "fork"):
+        if name in methods:
+            return multiprocessing.get_context(name)
+    return None
+
+
+def _detect_cpu_budget() -> int:
+    """可用的 CPU 配额：取 CPU affinity 与 cgroup 配额的最小值。"""
+    try:
+        cpu_count = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpu_count = os.cpu_count() or 1
+
+    quota = None
+    try:
+        with open("/sys/fs/cgroup/cpu.max", "r", encoding="utf-8") as f:
+            parts = f.read().split()
+        if len(parts) == 2 and parts[0] != "max":
+            period = int(parts[1])
+            if period > 0:
+                quota = max(1, int(parts[0]) // period)
+    except (OSError, ValueError):
+        try:
+            with open(
+                "/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "r", encoding="utf-8"
+            ) as f:
+                quota_us = int(f.read().strip())
+            with open(
+                "/sys/fs/cgroup/cpu/cpu.cfs_period_us", "r", encoding="utf-8"
+            ) as f:
+                period_us = int(f.read().strip())
+            if quota_us > 0 and period_us > 0:
+                quota = max(1, quota_us // period_us)
+        except (OSError, ValueError):
+            quota = None
+    if quota is not None:
+        cpu_count = min(cpu_count, quota)
+    return max(1, int(cpu_count))
+
+
+def _reserve_scan_workers(requested: int) -> int:
+    """按进程级 CPU 预算分配 worker 数，避免多个并发回测任务超卖 CPU。"""
+    global _SCAN_ACTIVE_WORKERS
+    if requested <= 1:
+        return 1
+    budget = max(1, _detect_cpu_budget() - 1)
+    with _SCAN_BUDGET_LOCK:
+        available = max(0, budget - _SCAN_ACTIVE_WORKERS)
+        granted = min(requested, available)
+        if granted <= 1:
+            return 1
+        _SCAN_ACTIVE_WORKERS += granted
+        return granted
+
+
+def _release_scan_workers(granted: int) -> None:
+    global _SCAN_ACTIVE_WORKERS
+    if granted <= 1:
+        return
+    with _SCAN_BUDGET_LOCK:
+        _SCAN_ACTIVE_WORKERS = max(0, _SCAN_ACTIVE_WORKERS - granted)
 
 
 class BacktestService:
@@ -54,25 +184,35 @@ class BacktestService:
         返回 (df, effective_start_date)。df 含 start_date 之前的 warmup bar。
         """
         min_bars = self._history_min_bars(strategy_id)
+        start_dt = datetime.strptime(start_date, "%Y-%m-%d")
+        end_dt = datetime.strptime(end_date, "%Y-%m-%d")
+        # 日线源（mootdx）按「最新一根往旧」返回 count 根，再在本地按 date 区间过滤。
+        # 若回测结束日早于今天，固定 500 根会被过滤掉 end_date 之后的大段行情，
+        # 导致 warmup 起点覆盖不到（行为上表现为「行情覆盖不完整」缺口警告）。
+        # 因此 count 需要覆盖 eff_start ~ max(end_date, today) 整段，而不仅是回测区间。
+        anchor_dt = max(end_dt, datetime.now())
+
         if min_bars <= 0:
-            df, _, _ = stock_service.get_daily_data(symbol, start_date, end_date)
+            span_days = max((anchor_dt - start_dt).days, 0)
+            count = max(500, int(span_days / 1.4) + 50)
+            df, _, _ = stock_service.get_daily_data(
+                symbol, start_date, end_date, count=count
+            )
             return df, start_date
 
         warmup_bars = min_bars + WARMUP_BUFFER_BARS
         cal_days = int(warmup_bars * _CALENDAR_FACTOR)
-        eff_start = (
-            datetime.strptime(start_date, "%Y-%m-%d") - timedelta(days=cal_days)
-        ).strftime("%Y-%m-%d")
+        eff_start_dt = start_dt - timedelta(days=cal_days)
+        eff_start = eff_start_dt.strftime("%Y-%m-%d")
 
-        run_span_days = max(
-            0,
-            (
-                datetime.strptime(end_date, "%Y-%m-%d")
-                - datetime.strptime(start_date, "%Y-%m-%d")
-            ).days,
-        )
+        run_span_days = max((end_dt - start_dt).days, 0)
         run_span_bars = int(run_span_days / 1.4)
-        count = max(500, warmup_bars + run_span_bars + 50)
+        anchor_span_days = max((anchor_dt - eff_start_dt).days, 0)
+        count = max(
+            500,
+            warmup_bars + run_span_bars + 50,
+            int(anchor_span_days / 1.4) + 50,
+        )
 
         df, _, _ = stock_service.get_daily_data(
             symbol, eff_start, end_date, count=count
@@ -173,12 +313,34 @@ class BacktestService:
             return text[:10]
         return None
 
+    def _get_static_universe_stats(self) -> dict[str, Any]:
+        """维表为空时按静态清单统计，与 stock_service 的静态兜底口径保持一致。"""
+        counts = {"main": 0, "gem": 0, "star": 0, "bse": 0}
+        for code in stock_service._load_static_symbols():
+            board = stock_service._detect_board(code)
+            if board in counts:
+                counts[board] += 1
+        total = sum(counts.values())
+        return {
+            "total_active": total,
+            "st_active": 0,
+            "non_st_active": total,
+            "by_board": dict(counts),
+            "by_board_exclude_st": dict(counts),
+            "defaults": {
+                "boards": ["main"],
+                "exclude_st": True,
+            },
+        }
+
     def get_universe_stats(self, db: Session) -> dict[str, Any]:
         base_query = db.query(SecurityUniverse).filter(
             SecurityUniverse.is_active.is_(True)
         )
 
         total = base_query.count()
+        if total == 0:
+            return self._get_static_universe_stats()
         st_total = base_query.filter(SecurityUniverse.is_st.is_(True)).count()
 
         board_rows = (
@@ -367,25 +529,35 @@ class BacktestService:
         以 trade_start 切片，避免 warmup 污染净值/交易。
         """
         min_bars = self._history_min_bars(strategy_id)
+        start_dt = datetime.strptime(start_date, "%Y-%m-%d")
+        end_dt = datetime.strptime(end_date, "%Y-%m-%d")
+        # 日线源（mootdx）按「最新一根往旧」返回 count 根，再在本地按 date 区间过滤。
+        # 若回测结束日早于今天，固定 500 根会被过滤掉 end_date 之后的大段行情，
+        # 导致 warmup 起点覆盖不到（行为上表现为「行情覆盖不完整」缺口警告）。
+        # 因此 count 需要覆盖 eff_start ~ max(end_date, today) 整段，而不仅是回测区间。
+        anchor_dt = max(end_dt, datetime.now())
+
         if min_bars <= 0:
-            df, _, _ = stock_service.get_daily_data(symbol, start_date, end_date)
+            span_days = max((anchor_dt - start_dt).days, 0)
+            count = max(500, int(span_days / 1.4) + 50)
+            df, _, _ = stock_service.get_daily_data(
+                symbol, start_date, end_date, count=count
+            )
             return df, start_date
 
         warmup_bars = min_bars + WARMUP_BUFFER_BARS
         cal_days = int(warmup_bars * _CALENDAR_FACTOR)
-        eff_start = (
-            datetime.strptime(start_date, "%Y-%m-%d") - timedelta(days=cal_days)
-        ).strftime("%Y-%m-%d")
+        eff_start_dt = start_dt - timedelta(days=cal_days)
+        eff_start = eff_start_dt.strftime("%Y-%m-%d")
 
-        run_span_days = max(
-            0,
-            (
-                datetime.strptime(end_date, "%Y-%m-%d")
-                - datetime.strptime(start_date, "%Y-%m-%d")
-            ).days,
-        )
+        run_span_days = max((end_dt - start_dt).days, 0)
         run_span_bars = int(run_span_days / 1.4)
-        count = max(500, warmup_bars + run_span_bars + 50)
+        anchor_span_days = max((anchor_dt - eff_start_dt).days, 0)
+        count = max(
+            500,
+            warmup_bars + run_span_bars + 50,
+            int(anchor_span_days / 1.4) + 50,
+        )
 
         df, _, _ = stock_service.get_daily_data(
             symbol, eff_start, end_date, count=count
@@ -612,6 +784,52 @@ class BacktestService:
             for code, board, is_st in rows
         }
 
+    def _resolve_scan_workers(
+        self, symbol_count: int, strategy_id: str, strategy: Any
+    ) -> int:
+        """决定候选生成使用多少个进程。
+
+        仅在多进程可用、股票数足够多、且传入的是注册表中的真实策略实例时启用
+        多进程；测试/自定义 stub 策略自动走串行路径，避免 mock 跨进程失效。
+        """
+        if symbol_count < 4:
+            return 1
+        if _get_scan_mp_context() is None:
+            return 1
+        strategy_cls = STRATEGY_REGISTRY.get(strategy_id)
+        if strategy_cls is None or not isinstance(strategy, strategy_cls):
+            return 1
+        configured = int(getattr(settings, "BACKTEST_SCAN_WORKERS", 0) or 0)
+        if configured <= 0:
+            cpu_count = _detect_cpu_budget()
+            configured = min(8, max(1, cpu_count - 1))
+        return max(1, min(configured, symbol_count))
+
+    @staticmethod
+    def _accept_candidates(
+        symbol: str,
+        candidates: Any,
+        candidate_frames: list[pd.DataFrame],
+        warnings: list[str],
+    ) -> None:
+        """校验并归一化单只股票的候选结果（串行/并行路径共用）。"""
+        if candidates is None or candidates.empty:
+            return
+        required_candidate_cols = {"trade_date", "symbol"}
+        missing_candidate_cols = required_candidate_cols - set(candidates.columns)
+        if missing_candidate_cols:
+            warnings.append(
+                f"{symbol}: candidates 缺少列 {sorted(missing_candidate_cols)}"
+            )
+            return
+        cdf = candidates.copy()
+        cdf["trade_date"] = pd.to_datetime(cdf["trade_date"]).dt.normalize()
+        if "signal_strength" not in cdf.columns:
+            cdf["signal_strength"] = 0.0
+        if "reason" not in cdf.columns:
+            cdf["reason"] = "strategy_candidate"
+        candidate_frames.append(cdf)
+
     def _run_unified_portfolio(
         self,
         request: BacktestRunRequest,
@@ -639,86 +857,284 @@ class BacktestService:
         provenance_failure_count = 0
         gap_symbols_preview: list[str] = []
 
-        for idx, symbol in enumerate(symbols, start=1):
-            if progress_callback:
-                progress_callback(
-                    {
-                        "stage": "scanning",
-                        "total_symbols": total,
-                        "processed_symbols": idx - 1,
-                        "progress_pct": round((idx - 1) * 100 / total, 2),
-                    }
-                )
+        desired_workers = self._resolve_scan_workers(
+            total, request.strategy_id, strategy
+        )
+        scan_workers = (
+            _reserve_scan_workers(desired_workers) if desired_workers > 1 else 1
+        )
+        reserved_workers = scan_workers if scan_workers > 1 else 0
+        # parallel_mode 表示“按原始 idx 归并并行/回退结果与告警”；进程池中途回退后
+        # 仍保持为 True，此时通过 pool is not None 判断是否继续提交进程池。
+        parallel_mode = scan_workers > 1
+        pool = None
+        pending: deque[tuple[int, str, Any]] = deque()
+        scan_results: dict[int, tuple[str, Any, str | None]] = {}
+        warnings_by_idx: dict[int, list[str]] = defaultdict(list)
+        completed_count = 0
+        pool_finished_normally = False
+
+        def _add_symbol_warning(idx: int, message: str) -> None:
+            if parallel_mode:
+                warnings_by_idx[idx].append(message)
+            else:
+                warnings.append(message)
+
+        def _report_scan_progress() -> None:
+            if not progress_callback:
+                return
+            progress_callback(
+                {
+                    "stage": "scanning",
+                    "total_symbols": total,
+                    "processed_symbols": completed_count,
+                    "progress_pct": (
+                        round(completed_count * 100 / total, 2) if total else 100.0
+                    ),
+                }
+            )
+
+        def _drain_one_pending() -> None:
+            nonlocal completed_count
+            pidx, psymbol, async_result = pending[0]
             try:
-                df, _ = self._fetch_daily_with_warmup(
-                    symbol=symbol,
-                    start_date=request.start_date.strftime("%Y-%m-%d"),
-                    end_date=request.end_date.strftime("%Y-%m-%d"),
-                    strategy_id=request.strategy_id,
+                ridx, rsymbol, candidates, error = async_result.get(
+                    timeout=SCAN_TASK_TIMEOUT_SECONDS
                 )
+            except multiprocessing.TimeoutError as exc:
+                raise _ScanPoolError(
+                    f"worker 处理 {psymbol} 超时(>{SCAN_TASK_TIMEOUT_SECONDS:.0f}s)"
+                ) from exc
             except Exception as exc:
-                warnings.append(f"{symbol}: 获取行情失败({exc})，已跳过")
-                data_empty_count += 1
-                provenance_failure_count += 1
-                if len(empty_symbols_preview) < 30:
-                    empty_symbols_preview.append(symbol)
-                continue
-            if df is None or df.empty:
-                data_empty_count += 1
-                incoming = (
-                    getattr(df, "attrs", {}).get("provenance")
-                    if df is not None
-                    else None
-                )
+                raise _ScanPoolError(str(exc)) from exc
+            pending.popleft()
+            scan_results[ridx] = (rsymbol, candidates, error)
+            completed_count += 1
+            _report_scan_progress()
+
+        def _compute_serial_into_results(idx: int, symbol: str, work: pd.DataFrame):
+            nonlocal completed_count
+            # 先回调一次，让取消信号在进入耗时的策略计算前生效。
+            _report_scan_progress()
+            try:
+                candidates = strategy.generate_candidates(work, params)
+                error = None
+            except Exception as exc:
+                candidates, error = None, str(exc)
+            scan_results[idx] = (symbol, candidates, error)
+            completed_count += 1
+            _report_scan_progress()
+
+        def _abort_pool_and_fallback() -> None:
+            nonlocal pool, scan_workers
+            if pool is not None:
+                try:
+                    pool.terminate()
+                finally:
+                    pool.join()
+                pool = None
+            while pending:
+                pidx, psymbol, _ = pending.popleft()
+                if pidx in scan_results:
+                    continue
+                work = market_data_map.get(psymbol)
+                if work is None:
+                    continue
+                _compute_serial_into_results(pidx, psymbol, work)
+            scan_workers = 1
+
+        try:
+            if scan_workers > 1:
+                try:
+                    ctx = _get_scan_mp_context()
+                    if ctx is None:
+                        raise RuntimeError("当前平台不支持多进程启动方式")
+                    # 仅 fork 回退路径需要临时限制父进程 BLAS；forkserver/spawn 子进程
+                    # 在 initializer 里自行限制，不污染父进程全局线程池状态。
+                    if ctx.get_start_method() == "fork":
+                        try:
+                            from threadpoolctl import threadpool_limits
+                        except Exception:
+                            threadpool_limits = None
+                        if threadpool_limits is not None:
+                            with threadpool_limits(limits=1):
+                                pool = ctx.Pool(
+                                    processes=scan_workers,
+                                    initializer=_init_scan_worker,
+                                    initargs=(strategy, params),
+                                )
+                        else:
+                            pool = ctx.Pool(
+                                processes=scan_workers,
+                                initializer=_init_scan_worker,
+                                initargs=(strategy, params),
+                            )
+                    else:
+                        pool = ctx.Pool(
+                            processes=scan_workers,
+                            initializer=_init_scan_worker,
+                            initargs=(strategy, params),
+                        )
+                    # 健康检查：worker initializer/模块导入失败时 Pool 不会把任务置失败，
+                    # 必须主动探测，否则后续任务会永久挂起。
+                    pool.apply_async(_scan_worker_ping).get(
+                        timeout=SCAN_WORKER_PING_TIMEOUT_SECONDS
+                    )
+                except Exception as exc:
+                    logger.warning("候选生成多进程池初始化失败，回退串行: %s", exc)
+                    if pool is not None:
+                        try:
+                            pool.terminate()
+                        finally:
+                            pool.join()
+                    pool = None
+                    scan_workers = 1
+                    parallel_mode = False
+
+            # 限制在途任务数，避免行情 DataFrame 与候选结果在管道里无限堆积。
+            max_outstanding = max(1, scan_workers * 2)
+
+            for idx, symbol in enumerate(symbols, start=1):
+                if progress_callback:
+                    if parallel_mode:
+                        _report_scan_progress()
+                    else:
+                        progress_callback(
+                            {
+                                "stage": "scanning",
+                                "total_symbols": total,
+                                "processed_symbols": idx - 1,
+                                "progress_pct": round((idx - 1) * 100 / total, 2),
+                            }
+                        )
+                try:
+                    df, _ = self._fetch_daily_with_warmup(
+                        symbol=symbol,
+                        start_date=request.start_date.strftime("%Y-%m-%d"),
+                        end_date=request.end_date.strftime("%Y-%m-%d"),
+                        strategy_id=request.strategy_id,
+                    )
+                except Exception as exc:
+                    _add_symbol_warning(idx, f"{symbol}: 获取行情失败({exc})，已跳过")
+                    data_empty_count += 1
+                    provenance_failure_count += 1
+                    if len(empty_symbols_preview) < 30:
+                        empty_symbols_preview.append(symbol)
+                    if parallel_mode:
+                        completed_count += 1
+                        _report_scan_progress()
+                    continue
+                if df is None or df.empty:
+                    data_empty_count += 1
+                    incoming = (
+                        getattr(df, "attrs", {}).get("provenance")
+                        if df is not None
+                        else None
+                    )
+                    if incoming is not None:
+                        provenance_source_counts[incoming.source] = (
+                            provenance_source_counts.get(incoming.source, 0) + 1
+                        )
+                        if incoming.failure_reason and incoming.source is None:
+                            provenance_failure_count += 1
+                    if len(empty_symbols_preview) < 30:
+                        empty_symbols_preview.append(symbol)
+                    if parallel_mode:
+                        completed_count += 1
+                        _report_scan_progress()
+                    continue
+                incoming = getattr(df, "attrs", {}).get("provenance")
                 if incoming is not None:
                     provenance_source_counts[incoming.source] = (
                         provenance_source_counts.get(incoming.source, 0) + 1
                     )
+                    if incoming.gap:
+                        provenance_gap_count += 1
+                        if len(gap_symbols_preview) < 30:
+                            gap_symbols_preview.append(symbol)
                     if incoming.failure_reason and incoming.source is None:
                         provenance_failure_count += 1
-                if len(empty_symbols_preview) < 30:
-                    empty_symbols_preview.append(symbol)
-                continue
-            incoming = getattr(df, "attrs", {}).get("provenance")
-            if incoming is not None:
-                provenance_source_counts[incoming.source] = (
-                    provenance_source_counts.get(incoming.source, 0) + 1
-                )
-                if incoming.gap:
-                    provenance_gap_count += 1
-                    if len(gap_symbols_preview) < 30:
-                        gap_symbols_preview.append(symbol)
-                if incoming.failure_reason and incoming.source is None:
-                    provenance_failure_count += 1
-            missing_cols = sorted(required_columns - set(df.columns))
-            if missing_cols:
-                warnings.append(f"{symbol}: 缺少必需列 {missing_cols}，已跳过")
-                continue
+                missing_cols = sorted(required_columns - set(df.columns))
+                if missing_cols:
+                    _add_symbol_warning(
+                        idx, f"{symbol}: 缺少必需列 {missing_cols}，已跳过"
+                    )
+                    if parallel_mode:
+                        completed_count += 1
+                        _report_scan_progress()
+                    continue
 
-            work = df.copy().reset_index(drop=True)
-            work["symbol"] = symbol
-            market_data_map[symbol] = work
-            try:
-                candidates = strategy.generate_candidates(work, params)
-            except Exception as exc:
-                warnings.append(f"{symbol}: 策略生成候选失败({exc})，已跳过")
-                continue
-            if candidates is None or candidates.empty:
-                continue
-            required_candidate_cols = {"trade_date", "symbol"}
-            missing_candidate_cols = required_candidate_cols - set(candidates.columns)
-            if missing_candidate_cols:
-                warnings.append(
-                    f"{symbol}: candidates 缺少列 {sorted(missing_candidate_cols)}"
-                )
-                continue
-            cdf = candidates.copy()
-            cdf["trade_date"] = pd.to_datetime(cdf["trade_date"]).dt.normalize()
-            if "signal_strength" not in cdf.columns:
-                cdf["signal_strength"] = 0.0
-            if "reason" not in cdf.columns:
-                cdf["reason"] = "strategy_candidate"
-            candidate_frames.append(cdf)
+                work = df.copy().reset_index(drop=True)
+                # 清空 provenance attrs：避免 DataFrame 跨进程序列化携带元数据，
+                # 下游引擎/策略只用列数据，不需要 attrs。
+                work.attrs = {}
+                work["symbol"] = symbol
+                market_data_map[symbol] = work
+
+                if parallel_mode and pool is not None:
+                    try:
+                        async_result = pool.apply_async(
+                            _scan_symbol_worker, ((idx, symbol, work),)
+                        )
+                    except Exception as exc:
+                        logger.warning("候选生成任务提交失败，回退串行: %s", exc)
+                        _abort_pool_and_fallback()
+                        if idx not in scan_results:
+                            _compute_serial_into_results(idx, symbol, work)
+                    else:
+                        pending.append((idx, symbol, async_result))
+                        while len(pending) >= max_outstanding:
+                            try:
+                                _drain_one_pending()
+                            except _ScanPoolError as exc:
+                                logger.warning("候选生成进程池异常，回退串行: %s", exc)
+                                _abort_pool_and_fallback()
+                                break
+                elif parallel_mode:
+                    _compute_serial_into_results(idx, symbol, work)
+                else:
+                    try:
+                        candidates = strategy.generate_candidates(work, params)
+                    except Exception as exc:
+                        warnings.append(f"{symbol}: 策略生成候选失败({exc})，已跳过")
+                        continue
+                    self._accept_candidates(
+                        symbol, candidates, candidate_frames, warnings
+                    )
+
+            if parallel_mode:
+                while pending:
+                    try:
+                        _drain_one_pending()
+                    except _ScanPoolError as exc:
+                        logger.warning("候选生成进程池异常，回退串行: %s", exc)
+                        _abort_pool_and_fallback()
+                        break
+                # 按原始股票顺序处理结果与告警，保证与串行路径输出一致。
+                for ridx in sorted(scan_results):
+                    rsymbol, candidates, error = scan_results[ridx]
+                    if error is not None:
+                        warnings_by_idx[ridx].append(
+                            f"{rsymbol}: 策略生成候选失败({error})，已跳过"
+                        )
+                    else:
+                        self._accept_candidates(
+                            rsymbol,
+                            candidates,
+                            candidate_frames,
+                            warnings_by_idx[ridx],
+                        )
+                for widx in sorted(warnings_by_idx):
+                    warnings.extend(warnings_by_idx[widx])
+            pool_finished_normally = True
+        finally:
+            if pool is not None:
+                if pool_finished_normally:
+                    pool.close()
+                else:
+                    pool.terminate()
+                pool.join()
+            _release_scan_workers(reserved_workers)
 
         if data_empty_count:
             preview = ",".join(empty_symbols_preview)

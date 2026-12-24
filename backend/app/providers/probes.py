@@ -32,6 +32,7 @@ from app.core.source_health import (
     STATUS_UP,
 )
 from app.providers.astock_data import eastmoney_ping, tencent_quote
+from app.providers.data_errors import DataErrorKind, classify_exception
 
 try:
     import tushare as ts
@@ -85,6 +86,7 @@ def probe_eastmoney() -> ProbeResult:
             duration_ms=duration_ms,
             error=None if ok else "东财K线探针返回空",
             context="probe",
+            kind=None if ok else DataErrorKind.NO_DATA,
         )
         return ProbeResult(
             source="eastmoney",
@@ -100,6 +102,7 @@ def probe_eastmoney() -> ProbeResult:
             duration_ms=duration_ms,
             error=str(e),
             context="probe",
+            kind=classify_exception(e, source="eastmoney").kind,
         )
         return ProbeResult(
             source="eastmoney",
@@ -122,6 +125,7 @@ def probe_tencent() -> ProbeResult:
             duration_ms=duration_ms,
             error=None if ok else "腾讯行情返回空或解析失败",
             context="probe",
+            kind=None if ok else DataErrorKind.NO_DATA,
         )
         return ProbeResult(
             source="tencent",
@@ -137,6 +141,7 @@ def probe_tencent() -> ProbeResult:
             duration_ms=duration_ms,
             error=str(e),
             context="probe",
+            kind=classify_exception(e, source="tencent").kind,
         )
         return ProbeResult(
             source="tencent",
@@ -272,6 +277,7 @@ def probe_mootdx() -> ProbeResult:
                     duration_ms=duration_ms,
                     error=f"mootdx 探针确认结构性不可用: {detail}",
                     context="probe",
+                    kind=DataErrorKind.UNAVAILABLE,
                 )
                 return ProbeResult(
                     source="mootdx",
@@ -296,6 +302,7 @@ def probe_mootdx() -> ProbeResult:
                 duration_ms=duration_ms,
                 error=str(e),
                 context="probe",
+                kind=classify_exception(e, source="mootdx").kind,
             )
             return ProbeResult(
                 source="mootdx",
@@ -339,6 +346,7 @@ def probe_tushare() -> ProbeResult:
             duration_ms=duration_ms,
             error=None if ok else "tushare 探针返回空",
             context="probe",
+            kind=None if ok else DataErrorKind.NO_DATA,
         )
         return ProbeResult(
             source="tushare",
@@ -354,6 +362,7 @@ def probe_tushare() -> ProbeResult:
             duration_ms=duration_ms,
             error=str(e),
             context="probe",
+            kind=classify_exception(e, source="tushare").kind,
         )
         return ProbeResult(
             source="tushare",
@@ -391,6 +400,7 @@ def probe_akshare() -> ProbeResult:
             duration_ms=duration_ms,
             error=None if ok else "akshare 探针返回空",
             context="probe",
+            kind=None if ok else DataErrorKind.NO_DATA,
         )
         return ProbeResult(
             source="akshare",
@@ -406,6 +416,7 @@ def probe_akshare() -> ProbeResult:
             duration_ms=duration_ms,
             error=str(e),
             context="probe",
+            kind=classify_exception(e, source="akshare").kind,
         )
         return ProbeResult(
             source="akshare",

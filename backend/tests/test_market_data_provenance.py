@@ -135,7 +135,10 @@ class FetchDailyDataWithMetaTests(unittest.TestCase):
             )
         self.assertIsNone(result.df)
         self.assertIsNone(result.provenance.source)
-        self.assertIn("无数据", result.provenance.failure_reason)
+        # 统一错误分类后：混合源侧失败不再把整条链路报成「市场无数据」
+        self.assertIsNotNone(result.provenance.failure_kind)
+        self.assertNotEqual(result.provenance.failure_kind, "no_data")
+        self.assertIn("不可用", result.provenance.failure_reason)
 
 
 class MootdxPaginationTests(unittest.TestCase):

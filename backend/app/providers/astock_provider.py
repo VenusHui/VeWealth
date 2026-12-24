@@ -23,8 +23,15 @@ import pandas as pd
 from app.core.config import settings
 from app.core.source_health import source_monitor
 from app.providers.base import MarketDataProvider
+from app.providers.data_errors import (
+    DataError,
+    DataErrorKind,
+    classify_exception,
+    is_retryable,
+)
 from app.providers.mirror_health import mirror_health, period_label
 from app.providers.provenance import DailyDataResult, DataProvenance
+from app.providers.routing import DataCapability, route
 from app.providers.astock_data import (
     TENCENT_MINUTE_MAX_COUNT,
     TENCENT_MINUTE_PERIODS,
@@ -1428,6 +1435,103 @@ _FREQ_MAP = {
 }
 
 
+def _classify_tushare_error(
+    error: BaseException, *, stock_code: str = "", context: str = ""
+) -> DataError:
+    """把 Tushare 异常归类为 DataError；按常见返回文案细分限流/配额/权限。"""
+    err = classify_exception(
+        error,
+        source="tushare",
+        context=context or (f"tushare:{stock_code}" if stock_code else ""),
+    )
+    if err.kind != DataErrorKind.UNAVAILABLE:
+        return err
+    text = str(error).lower()
+    if any(
+        token in text
+        for token in ("每分钟", "访问频率", "too many requests", "rate limit", "429")
+    ):
+        return DataError(
+            DataErrorKind.RATE_LIMITED,
+            err.message,
+            source="tushare",
+            details=err.details,
+        )
+    if any(token in text for token in ("积分", "配额", "quota")):
+        return DataError(
+            DataErrorKind.QUOTA,
+            err.message,
+            source="tushare",
+            details=err.details,
+        )
+    if any(
+        token in text
+        for token in ("token", "权限", "unauthorized", "forbidden", "认证")
+    ):
+        return DataError(
+            DataErrorKind.REJECTED,
+            err.message,
+            source="tushare",
+            details=err.details,
+        )
+    return err
+
+
+def _mootdx_get_bars_page(client, stock_code, freq, start, page_size):
+    """Fetch one mootdx page, overriding the market for BSE 920xxx codes.
+
+    mootdx 内置 ``get_stock_market`` 把 9 开头的代码一律判为沪市，北交所新代码
+    920xxx 因此被发往错误市场并静默返回空。这里对 920xxx 直接调用底层
+    ``TdxHq_API.get_security_bars(market=MARKET_BJ, ...)``，用 ``to_data`` 归一化
+    成与 ``client.bars`` 相同的 DataFrame。
+    """
+    code = str(stock_code).zfill(6)
+    if code.startswith("920"):
+        api = getattr(client, "client", None)
+        if api is not None and hasattr(api, "get_security_bars"):
+            from mootdx.consts import MARKET_BJ
+            from mootdx.quotes import to_data
+
+            raw = api.get_security_bars(
+                int(freq), int(MARKET_BJ), code, int(start), int(page_size)
+            )
+            return to_data(raw, symbol=code)
+    return client.bars(
+        symbol=stock_code,
+        frequency=freq,
+        start=start,
+        offset=page_size,
+    )
+
+
+class _TushareDailyRateLimiter:
+    """Tushare 日线接口的进程级节流器（免费账号约 50 次/分钟）。
+
+    全市场扫描会以多线程并发回退到 Tushare；不做节流时会在同一分钟内打出
+    远超配额的请求，导致大量股票取数失败。这里按「最小启动间隔」在锁内预约
+    时间片、锁外 sleep，既保证不超额，也不会阻塞其他数据源的取数。
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._next_allowed = 0.0
+
+    def acquire(self, max_calls_per_minute: int) -> None:
+        if max_calls_per_minute <= 0:
+            return
+        interval = 60.0 / float(max_calls_per_minute)
+        with self._lock:
+            now = time.monotonic()
+            scheduled = max(now, self._next_allowed)
+            self._next_allowed = scheduled + interval
+        delay = scheduled - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+
+
+_tushare_daily_rate_limiter = _TushareDailyRateLimiter()
+
+
 class AStockDataProvider(MarketDataProvider):
     """Data provider using mootdx TCP (primary) with Eastmoney/Tushare fallbacks.
 
@@ -1509,11 +1613,8 @@ class AStockDataProvider(MarketDataProvider):
                             f"mootdx K线取数 {stock_code} 超过取数预算, 提前返回"
                         )
                         break
-                    klines = client.bars(
-                        symbol=stock_code,
-                        frequency=freq,
-                        start=offset,
-                        offset=page_size,
+                    klines = _mootdx_get_bars_page(
+                        client, stock_code, freq, offset, page_size
                     )
                     if klines is None or klines.empty:
                         # An empty first page at offset=0 can mean either a dead mirror
@@ -1643,13 +1744,14 @@ class AStockDataProvider(MarketDataProvider):
         count: int = 500,
         start_offset: int = 0,
     ) -> DailyDataResult:
-        """获取日线数据并返回结构化 provenance（source / 复权 / 请求实际范围 / gap / 失败原因）。
+        """获取日线数据并返回结构化 provenance（source / 复权 / 范围 / 路由失败分类）。
 
         0. 请求入参可能是 YYYYMMDD（provider 层约定），这里统一归一化为 YYYY-MM-DD。
-        1. 先试 mootdx（TCP，无 IP 封锁），count>800 时分页取全。
-        2. 回退 Eastmoney HTTP。
-        3. 回退 Tushare（仅日线）。
-        全部失败时 df=None 并给出 failure_reason。
+        1. 取数链由 ``routing.ROUTES[DAILY]`` 统一声明：mootdx → Eastmoney → Tushare。
+        2. 每个源的错误按 ``DataErrorKind`` 分类；源故障回退下一个源，请求无效立即终止。
+        3. 成功/失败都在 provenance 里留下 ``attempted_sources / failures / notes /
+           failure_kind``，供回测、接口与健康接口消费。
+        全部失败时 df=None 并给出带分类的 failure_reason。
         """
         req_start = _norm_request_date(start_date)
         req_end = _norm_request_date(end_date)
@@ -1660,38 +1762,40 @@ class AStockDataProvider(MarketDataProvider):
             requested_end=req_end,
         )
 
-        # 1. Try mootdx first (TCP, no IP block)
-        df = self._fetch_kline_mootdx(
-            stock_code,
-            period="101",
-            start_date=req_start,
-            end_date=req_end,
-            count=count,
-            start_offset=start_offset,
-        )
-        if df is not None and not df.empty:
-            logger.info(f"股票 {stock_code} 日线由 mootdx 返回")
-            provenance.source = "mootdx"
-            # mootdx 只服务非复权原始行情：请求 qfq/hfq 即视为降级（VEW-55）
-            served = str(df.attrs.get("adjust_served", ""))
-            provenance.adjustment = served
-            provenance.degraded = bool(adjust) and served != adjust
-            self._fill_provenance(provenance, df, req_start, req_end, served)
-            return DailyDataResult(df=df, provenance=provenance)
-
-        # 2. Fallback: Eastmoney → Tushare
-        #
-        # 东财失败快速熔断（VEW-60）：source_monitor 的探针已经能把东财判为 down，
-        # 但取数链此前不消费该信号，逐标的仍撞 max_retries+1 次重试（退避
-        # _RETRY_SLEEP×attempt ≈ 1.8s 纯等待），实测单标的 2.96s 里约 2/3 耗在注定
-        # 失败的重试上。已知 down 时直接跳过东财、落到 Tushare。恢复由源级探针负责
-        # （每轮真实请求一次，成功即翻回 up），不是永久摘除。
-        if source_monitor.is_down("eastmoney"):
-            logger.info(
-                f"股票 {stock_code} 东财已知不可用(source_monitor=down), 跳过重试"
+        def try_mootdx() -> pd.DataFrame:
+            df = self._fetch_kline_mootdx(
+                stock_code,
+                period="101",
+                start_date=req_start,
+                end_date=req_end,
+                count=count,
+                start_offset=start_offset,
             )
-        else:
+            if df is None or df.empty:
+                # mootdx 公开镜像存在单次空返回抖动（VEW-70），空结果按源不可用处理，
+                # 不能当成「市场无数据」直接终止回退。
+                raise DataError(
+                    DataErrorKind.UNAVAILABLE,
+                    "mootdx 无返回或返回空 K 线",
+                    source="mootdx",
+                )
+            return df
+
+        def try_eastmoney() -> pd.DataFrame:
+            # 东财失败快速熔断（VEW-60）：探针已把东财判为 down 时跳过注定失败的重试，
+            # 恢复由源级探针负责（成功即翻回 up），不是永久摘除。
+            if source_monitor.is_down("eastmoney"):
+                logger.info(
+                    f"股票 {stock_code} 东财已知不可用(source_monitor=down), 跳过重试"
+                )
+                raise DataError(
+                    DataErrorKind.UNAVAILABLE,
+                    "东财已知不可用(source_monitor=down)",
+                    source="eastmoney",
+                    details={"breaker": True},
+                )
             fqt = fqt_code(adjust)
+            last_error: Optional[DataError] = None
             for attempt in range(1, max_retries + 2):
                 try:
                     df = eastmoney_kline(
@@ -1700,49 +1804,104 @@ class AStockDataProvider(MarketDataProvider):
                         beg=start_date or "",
                         end=end_date or "",
                         fqt=fqt,
+                        raise_errors=True,
                     )
                     if df is not None and not df.empty:
-                        provenance.source = "eastmoney"
-                        served = str(df.attrs.get("adjust_served", adjust))
-                        provenance.adjustment = served
-                        provenance.degraded = bool(adjust) and served != adjust
-                        self._fill_provenance(
-                            provenance, df, req_start, req_end, served
-                        )
-                        return DailyDataResult(df=df, provenance=provenance)
-                except Exception as e:
-                    logger.warning(
-                        f"获取股票 {stock_code} 日线数据失败(第{attempt}次): {e}"
+                        return df
+                    raise DataError(
+                        DataErrorKind.NO_DATA,
+                        "东财日线返回空",
+                        source="eastmoney",
                     )
-                if attempt <= max_retries:
-                    time.sleep(_RETRY_SLEEP * attempt)
-                    continue
-                logger.warning(
-                    f"股票 {stock_code} Eastmoney 日线重试耗尽，回退 Tushare"
-                )
-                break
+                except Exception as exc:  # noqa: BLE001 - 统一交给错误分类
+                    last_error = (
+                        exc
+                        if isinstance(exc, DataError)
+                        else classify_exception(
+                            exc, source="eastmoney", context=f"daily:{stock_code}"
+                        )
+                    )
+                    if attempt <= max_retries and is_retryable(last_error.kind):
+                        logger.warning(
+                            f"获取股票 {stock_code} 日线数据失败(第{attempt}次): {last_error}"
+                        )
+                        time.sleep(_RETRY_SLEEP * attempt)
+                        continue
+                    break
+            assert last_error is not None
+            logger.warning(
+                f"股票 {stock_code} Eastmoney 日线失败，回退下一源: {last_error}"
+            )
+            raise last_error
 
-        # 3. Tushare
-        df = self._fetch_daily_tushare(
-            stock_code=stock_code,
-            start_date=start_date,
-            end_date=end_date,
-            adjust=adjust,
-            max_retries=settings.TUSHARE_RETRY_TIMES,
+        def try_tushare() -> pd.DataFrame:
+            try:
+                df = self._fetch_daily_tushare(
+                    stock_code=stock_code,
+                    start_date=start_date,
+                    end_date=end_date,
+                    adjust=adjust,
+                    max_retries=settings.TUSHARE_RETRY_TIMES,
+                    raise_errors=True,
+                )
+            except DataError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - 统一交给错误分类
+                raise _classify_tushare_error(
+                    exc, stock_code=stock_code, context=f"daily:{stock_code}"
+                ) from exc
+            if df is not None and not df.empty:
+                return df
+            if not settings.TUSHARE_ENABLED or not settings.TUSHARE_TOKEN or ts is None:
+                raise DataError(
+                    DataErrorKind.NOT_CONFIGURED,
+                    "Tushare 未启用 / 未配置 token / 依赖未安装",
+                    source="tushare",
+                )
+            # ``_fetch_daily_tushare(raise_errors=True)`` 已区分空结果与异常；
+            # 这里只兜底被测试替身/旧实现吞掉分类的 None，不能当成市场无数据。
+            raise DataError(
+                DataErrorKind.UNAVAILABLE,
+                "Tushare 未返回数据且未给出失败分类",
+                source="tushare",
+            )
+
+        routed = route(
+            DataCapability.DAILY,
+            {"mootdx": try_mootdx, "eastmoney": try_eastmoney, "tushare": try_tushare},
+            monitor=source_monitor,
+            context=f"daily:{stock_code}",
         )
-        if df is not None and not df.empty:
-            provenance.source = "tushare"
+        provenance.attempted_sources = list(routed.attempted_sources)
+        provenance.failures = [f.to_dict() for f in routed.failures]
+        provenance.notes = list(routed.notes)
+        if not routed.ok or routed.value is None:
+            provenance.failure_kind = routed.kind.value if routed.kind else None
+            provenance.failure_reason = routed.failure_reason() or "无数据或失败"
+            return DailyDataResult(df=None, provenance=provenance)
+
+        df = routed.value
+        source = routed.source or ""
+        provenance.source = source
+        logger.info(f"股票 {stock_code} 日线由 {source} 返回")
+        if source == "mootdx":
+            # mootdx 只服务非复权原始行情：请求 qfq/hfq 即视为降级（VEW-55）
+            served = str(df.attrs.get("adjust_served", ""))
+            provenance.adjustment = served
+            provenance.degraded = bool(adjust) and served != adjust
+        elif source == "eastmoney":
+            served = str(df.attrs.get("adjust_served", adjust))
+            provenance.adjustment = served
+            provenance.degraded = bool(adjust) and served != adjust
+        elif source == "tushare":
             served = str(df.attrs.get("adjust_served", adjust))
             provenance.adjustment = served
             provenance.degraded = bool(df.attrs.get("adjust_degraded", False))
             provenance.adjust_factor_date = (
                 str(df.attrs.get("adjust_factor_date", "")) or None
             )
-            self._fill_provenance(provenance, df, req_start, req_end, served)
-            return DailyDataResult(df=df, provenance=provenance)
-
-        provenance.failure_reason = "全部数据源无数据或失败"
-        return DailyDataResult(df=None, provenance=provenance)
+        self._fill_provenance(provenance, df, req_start, req_end, provenance.adjustment)
+        return DailyDataResult(df=df, provenance=provenance)
 
     @staticmethod
     def _fill_provenance(
@@ -1774,6 +1933,8 @@ class AStockDataProvider(MarketDataProvider):
     @staticmethod
     def _to_tushare_code(stock_code: str) -> str:
         code = str(stock_code).zfill(6)
+        if code.startswith(("4", "8", "92")):
+            return f"{code}.BJ"
         if code.startswith(("5", "6", "9")):
             return f"{code}.SH"
         return f"{code}.SZ"
@@ -1785,20 +1946,42 @@ class AStockDataProvider(MarketDataProvider):
         end_date: str,
         adjust: str,
         max_retries: int,
+        raise_errors: bool = False,
     ) -> Optional[pd.DataFrame]:
         if not settings.TUSHARE_ENABLED:
+            if raise_errors:
+                raise DataError(
+                    DataErrorKind.NOT_CONFIGURED,
+                    "Tushare 未启用",
+                    source="tushare",
+                )
             return None
         if not settings.TUSHARE_TOKEN:
             logger.warning("Tushare 未配置 token，跳过备源")
+            if raise_errors:
+                raise DataError(
+                    DataErrorKind.NOT_CONFIGURED,
+                    "Tushare 未配置 token",
+                    source="tushare",
+                )
             return None
         if ts is None:
             logger.warning("tushare 依赖未安装，跳过备源")
+            if raise_errors:
+                raise DataError(
+                    DataErrorKind.NOT_CONFIGURED,
+                    "tushare 依赖未安装",
+                    source="tushare",
+                )
             return None
 
         ts_code = self._to_tushare_code(stock_code)
         adj = adjust if adjust in {"qfq", "hfq"} else None
 
         for attempt in range(1, max_retries + 2):
+            _tushare_daily_rate_limiter.acquire(
+                int(getattr(settings, "TUSHARE_DAILY_MAX_CALLS_PER_MINUTE", 45))
+            )
             try:
                 ts.set_token(settings.TUSHARE_TOKEN)
                 # 始终先取非复权：pro_bar(adj=...) 对 qfq/hfq 会内部调用 adj_factor，
@@ -1811,6 +1994,12 @@ class AStockDataProvider(MarketDataProvider):
                     end_date=end_date,
                 )
                 if df is None or df.empty:
+                    if raise_errors:
+                        raise DataError(
+                            DataErrorKind.NO_DATA,
+                            "Tushare 返回空数据",
+                            source="tushare",
+                        )
                     return None
 
                 actual_adjust = ""
@@ -1859,14 +2048,22 @@ class AStockDataProvider(MarketDataProvider):
                         "成交额": "amount",
                     }
                 )
+            except DataError:
+                # 例如 raise_errors=True 时的空数据 NO_DATA：不是可重试的源故障。
+                raise
             except Exception as e:
-                if attempt <= max_retries:
+                classified = _classify_tushare_error(
+                    e, stock_code=stock_code, context=f"tushare:{stock_code}"
+                )
+                if attempt <= max_retries and is_retryable(classified.kind):
                     logger.warning(
                         f"Tushare 获取股票 {stock_code} 日线失败(第{attempt}次重试): {e}"
                     )
                     time.sleep(0.8 * attempt)
                     continue
                 logger.error(f"Tushare 获取股票 {stock_code} 日线失败: {e}")
+                if raise_errors:
+                    raise classified from e
                 return None
         return None
 
@@ -1948,6 +2145,9 @@ class AStockDataProvider(MarketDataProvider):
                 count=page_size,
                 timeout=_bounded_tencent_timeout(deadline),
             )
+            request_error = getattr(raw, "error", None)
+            if request_error is not None:
+                raise request_error
             if not raw:
                 break
 
@@ -2021,45 +2221,64 @@ class AStockDataProvider(MarketDataProvider):
             logger.warning(f"分钟数据请求 {stock_code} 已超预算, 快速返回空")
             return None
 
-        # 1. Try mootdx first (TCP, supports all periods including 1min)
-        df = self._fetch_kline_mootdx(
-            stock_code,
-            period=period,
-            start_date=start_datetime,
-            end_date=end_datetime,
-            count=count,
-            start_offset=start_offset,
-            deadline=deadline,
-        )
-        if df is not None and not df.empty:
-            logger.info(
-                f"股票 {stock_code} period={period} 由 mootdx 返回 (共{len(df)}行)"
+        def try_mootdx() -> pd.DataFrame:
+            # 1. Try mootdx first (TCP, supports all periods including 1min)
+            df = self._fetch_kline_mootdx(
+                stock_code,
+                period=period,
+                start_date=start_datetime,
+                end_date=end_datetime,
+                count=count,
+                start_offset=start_offset,
+                deadline=deadline,
             )
+            if df is None or df.empty:
+                raise DataError(
+                    DataErrorKind.UNAVAILABLE,
+                    "mootdx 无返回或返回空 K 线",
+                    source="mootdx",
+                )
             return df
 
-        # 2. Fallback: Eastmoney HTTP
-        # 单次回退的超时按剩余预算夹紧：回退阶段原来只在两次尝试之间检查 deadline，
-        # 而 eastmoney_* 的单次 HTTP 超时恒为 15s，mootdx 全挂时最坏是「8s 扫描 +
-        # 15s 首次回退 ≈ 23s」，12s 预算与前端 15s 超时都拦不住（VEW-62 评审 ①）。
-        #
-        # 已知 down 则整段跳过（VEW-63）：东财封锁是 host 级，分钟链路用的
-        # trends2 / kline 与日线同在 push2his，source_monitor 的 down 信号对分钟
-        # 链路同样成立；不跳过就是拿三次注定失败的请求 + 退避去挤腾讯备份源的预算。
-        if source_monitor.is_down("eastmoney"):
-            logger.warning(
-                f"股票 {stock_code} 东财已知不可用(source_monitor=down), 跳过分钟回退重试"
-            )
-        else:
+        def try_eastmoney() -> pd.DataFrame:
+            # 2. Fallback: Eastmoney HTTP
+            # 单次回退的超时按剩余预算夹紧：回退阶段原来只在两次尝试之间检查 deadline，
+            # 而 eastmoney_* 的单次 HTTP 超时恒为 15s，mootdx 全挂时最坏是「8s 扫描 +
+            # 15s 首次回退 ≈ 23s」，12s 预算与前端 15s 超时都拦不住（VEW-62 评审 ①）。
+            #
+            # 已知 down 则整段跳过（VEW-63）：东财封锁是 host 级，分钟链路用的
+            # trends2 / kline 与日线同在 push2his，source_monitor 的 down 信号对分钟
+            # 链路同样成立；不跳过就是拿三次注定失败的请求 + 退避去挤腾讯备份源的预算。
+            if source_monitor.is_down("eastmoney"):
+                logger.warning(
+                    f"股票 {stock_code} 东财已知不可用(source_monitor=down), 跳过分钟回退重试"
+                )
+                raise DataError(
+                    DataErrorKind.UNAVAILABLE,
+                    "东财已知不可用(source_monitor=down)",
+                    source="eastmoney",
+                    details={"breaker": True},
+                )
+            last_error: Optional[DataError] = None
             for attempt in range(1, max_retries + 2):
                 if time.monotonic() >= deadline:
                     logger.warning(
                         f"分钟数据请求 {stock_code} 在回退阶段超预算, 放弃东财回退"
                     )
-                    break
+                    raise last_error or DataError(
+                        DataErrorKind.UNAVAILABLE,
+                        "分钟数据回退阶段超预算",
+                        source="eastmoney",
+                        details={"budget_exhausted": True},
+                    )
                 http_timeout = _bounded_eastmoney_timeout(deadline)
                 try:
                     if period == "1":
-                        df = eastmoney_trends2(code=stock_code, timeout=http_timeout)
+                        df = eastmoney_trends2(
+                            code=stock_code,
+                            timeout=http_timeout,
+                            raise_errors=True,
+                        )
                     else:
                         fqt = fqt_code(adjust)
                         df = eastmoney_kline(
@@ -2069,6 +2288,7 @@ class AStockDataProvider(MarketDataProvider):
                             end="20500101",
                             fqt=fqt,
                             timeout=http_timeout,
+                            raise_errors=True,
                         )
 
                     if df is not None and not df.empty:
@@ -2089,44 +2309,95 @@ class AStockDataProvider(MarketDataProvider):
 
                         if not df.empty:
                             return df
-
-                except Exception as e:
-                    logger.warning(
-                        f"获取股票 {stock_code} 分钟数据失败(第{attempt}次): {e}"
+                    raise DataError(
+                        DataErrorKind.NO_DATA,
+                        "东财分钟数据为空",
+                        source="eastmoney",
                     )
 
-                if attempt <= max_retries:
-                    # 退避也要留在预算内，否则 sleep 会把总耗时顶出 12s 预算。
-                    if time.monotonic() + _RETRY_SLEEP * attempt >= deadline:
-                        logger.warning(
-                            f"分钟数据请求 {stock_code} 回退退避将超出预算, 放弃东财回退"
+                except Exception as exc:  # noqa: BLE001 - 统一交给错误分类
+                    last_error = (
+                        exc
+                        if isinstance(exc, DataError)
+                        else classify_exception(
+                            exc, source="eastmoney", context=f"minute:{stock_code}"
                         )
-                        break
-                    time.sleep(_RETRY_SLEEP * attempt)
-                    continue
-                break
+                    )
+                    if attempt <= max_retries and is_retryable(last_error.kind):
+                        # 退避也要留在预算内，否则 sleep 会把总耗时顶出 12s 预算。
+                        if time.monotonic() + _RETRY_SLEEP * attempt >= deadline:
+                            logger.warning(
+                                f"分钟数据请求 {stock_code} 回退退避将超出预算, 放弃东财回退"
+                            )
+                            break
+                        logger.warning(
+                            f"获取股票 {stock_code} 分钟数据失败(第{attempt}次): {last_error}"
+                        )
+                        time.sleep(_RETRY_SLEEP * attempt)
+                        continue
+                    break
+            assert last_error is not None
+            raise last_error
 
-        # 3. Fallback: Tencent ifzq HTTP (无封锁备份源, VEW-63)
-        # 东财封锁为 host 级，此时腾讯仍可用；腾讯是纯 HTTP 单次请求、无共享 client，
-        # 不需要 mootdx 那把取数锁（锁是为 TDX 一问一答的连接复用加的，见
-        # _mootdx_fetch_lock）。同样受 deadline 约束，不会突破分钟链路预算。
-        df = self._fetch_kline_tencent(
-            stock_code,
-            period=period,
-            start_date=start_datetime,
-            end_date=end_datetime,
-            count=count,
-            start_offset=start_offset,
-            deadline=deadline,
+        def try_tencent() -> pd.DataFrame:
+            # 3. Fallback: Tencent ifzq HTTP (无封锁备份源, VEW-63)
+            # 东财封锁为 host 级，此时腾讯仍可用；腾讯是纯 HTTP 单次请求、无共享 client，
+            # 不需要 mootdx 那把取数锁（锁是为 TDX 一问一答的连接复用加的，见
+            # _mootdx_fetch_lock）。同样受 deadline 约束，不会突破分钟链路预算。
+            if time.monotonic() >= deadline:
+                raise DataError(
+                    DataErrorKind.UNAVAILABLE,
+                    "分钟数据请求已超预算，跳过腾讯回退",
+                    source="tencent",
+                    details={"budget_exhausted": True},
+                )
+            if str(period) not in TENCENT_MINUTE_PERIODS:
+                raise DataError(
+                    DataErrorKind.UNSUPPORTED,
+                    f"腾讯 ifzq 不支持 period={period}",
+                    source="tencent",
+                )
+            df = self._fetch_kline_tencent(
+                stock_code,
+                period=period,
+                start_date=start_datetime,
+                end_date=end_datetime,
+                count=count,
+                start_offset=start_offset,
+                deadline=deadline,
+            )
+            if df is None or df.empty:
+                raise DataError(
+                    DataErrorKind.NO_DATA,
+                    "腾讯 ifzq 无返回或返回空 K 线",
+                    source="tencent",
+                )
+            return df
+
+        routed = route(
+            DataCapability.MINUTE,
+            {
+                "mootdx": try_mootdx,
+                "eastmoney": try_eastmoney,
+                "tencent": try_tencent,
+            },
+            monitor=source_monitor,
+            context=f"minute:{stock_code}:{period}",
         )
-        if df is not None and not df.empty:
+        if routed.ok and routed.value is not None:
+            df = routed.value
+            df.attrs["source"] = routed.source
+            df.attrs["adjust_served"] = str(df.attrs.get("adjust_served", adjust))
+            df.attrs["source_failures"] = [f.to_dict() for f in routed.failures]
+            df.attrs["source_notes"] = list(routed.notes)
             logger.info(
-                f"股票 {stock_code} period={period} 由腾讯 ifzq 返回 (共{len(df)}行)"
+                f"股票 {stock_code} period={period} 由 {routed.source} 返回 (共{len(df)}行)"
             )
             return df
 
         logger.warning(
-            f"股票 {stock_code} 在 {start_datetime}-{end_datetime} 期间无分钟数据"
+            f"股票 {stock_code} 在 {start_datetime}-{end_datetime} 期间无分钟数据: "
+            f"{routed.failure_reason()}"
         )
         return None
 
@@ -2135,15 +2406,33 @@ class AStockDataProvider(MarketDataProvider):
     # ------------------------------------------------------------------
 
     def fetch_realtime_data(self) -> Optional[pd.DataFrame]:
-        try:
-            df = eastmoney_all_stocks()
+        def try_eastmoney() -> pd.DataFrame:
+            try:
+                df = eastmoney_all_stocks(raise_errors=True)
+            except DataError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - 统一交给错误分类
+                raise classify_exception(
+                    exc, source="eastmoney", context="realtime:all"
+                ) from exc
             if df is None or df.empty:
-                logger.warning("获取实时行情数据为空")
-                return None
+                raise DataError(
+                    DataErrorKind.NO_DATA,
+                    "全市场实时行情为空",
+                    source="eastmoney",
+                )
             return df
-        except Exception as e:
-            logger.error(f"获取实时行情数据失败: {e}")
+
+        routed = route(
+            DataCapability.REALTIME,
+            {"eastmoney": try_eastmoney},
+            monitor=source_monitor,
+            context="realtime:all",
+        )
+        if not routed.ok or routed.value is None:
+            logger.warning(f"获取实时行情数据失败: {routed.failure_reason()}")
             return None
+        return routed.value
 
     # ------------------------------------------------------------------
     # CYQ data
@@ -2298,28 +2587,62 @@ class AStockDataProvider(MarketDataProvider):
         self, stock_code: str, adjust: str = ""
     ) -> Optional[pd.DataFrame]:
         fqt = fqt_code(adjust)
-        try:
-            df = eastmoney_cyq(code=stock_code, fqt=fqt)
-            if df is None or df.empty:
-                raise Exception("Eastmoney CYQ returned empty")
-            return df
-        except Exception as e:
-            logger.info(f"Eastmoney CYQ不可用，回退mootdx本地计算 {stock_code}: {e}")
 
-        # Local computation via mootdx
-        local = self._compute_cyq_locally(stock_code)
-        if local is None:
+        def try_eastmoney() -> pd.DataFrame:
+            try:
+                df = eastmoney_cyq(code=stock_code, fqt=fqt, raise_errors=True)
+            except DataError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - 统一交给错误分类
+                raise classify_exception(
+                    exc, source="eastmoney", context=f"cyq:{stock_code}"
+                ) from exc
+            if df is None or df.empty:
+                raise DataError(
+                    DataErrorKind.NO_DATA,
+                    "东财 CYQ 返回空",
+                    source="eastmoney",
+                )
+            return df
+
+        def try_mootdx_local() -> pd.DataFrame:
+            # Local computation via mootdx
+            local = self._compute_cyq_locally(stock_code)
+            if local is None:
+                raise DataError(
+                    DataErrorKind.UNAVAILABLE,
+                    "mootdx 本地 CYQ 计算失败",
+                    source="mootdx",
+                )
+            df = pd.DataFrame([local])
+            # Add required column names for normalize_cyq_data compatibility
+            df["获利比例"] = df["profit_ratio"]
+            df["平均成本"] = df["avg_cost"]
+            df["90成本-低"] = df["cost_90_low"]
+            df["90成本-高"] = df["cost_90_high"]
+            df["90集中度"] = df["concentration_90"]
+            df["70成本-低"] = df["cost_70_low"]
+            df["70成本-高"] = df["cost_70_high"]
+            df["70集中度"] = df["concentration_70"]
+            return df
+
+        routed = route(
+            DataCapability.CYQ,
+            {"eastmoney": try_eastmoney, "mootdx": try_mootdx_local},
+            monitor=source_monitor,
+            context=f"cyq:{stock_code}",
+        )
+        if not routed.ok or routed.value is None:
+            logger.info(f"CYQ 全部数据源不可用 {stock_code}: {routed.failure_reason()}")
             return None
-        df = pd.DataFrame([local])
-        # Add required column names for normalize_cyq_data compatibility
-        df["获利比例"] = df["profit_ratio"]
-        df["平均成本"] = df["avg_cost"]
-        df["90成本-低"] = df["cost_90_low"]
-        df["90成本-高"] = df["cost_90_high"]
-        df["90集中度"] = df["concentration_90"]
-        df["70成本-低"] = df["cost_70_low"]
-        df["70成本-高"] = df["cost_70_high"]
-        df["70集中度"] = df["concentration_70"]
+        df = routed.value
+        df.attrs["source"] = routed.source
+        df.attrs["source_failures"] = [f.to_dict() for f in routed.failures]
+        df.attrs["source_notes"] = list(routed.notes)
+        if routed.failures:
+            logger.info(
+                f"Eastmoney CYQ不可用，已回退 {routed.source} 本地计算 {stock_code}"
+            )
         return df
 
     def normalize_cyq_data(self, df: pd.DataFrame) -> dict[str, Any]:
