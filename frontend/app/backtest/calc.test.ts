@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   parseStrategyParams,
+  validateStrategyParams,
   fmtSymbolLabel,
   normalizeEquityByDate,
   buildComparisonChartData,
@@ -338,5 +339,21 @@ describe('buildCostSummary', () => {
     expect(buildCostSummary(DEFAULT_COST_CONFIG)).toContain('最低 5.00 元')
     expect(buildCostSummary(DEFAULT_COST_CONFIG)).toContain('印花税 0.100%')
     expect(buildCostSummary(DEFAULT_COST_CONFIG)).toContain('滑点 0.050%')
+  })
+})
+
+
+describe('validateStrategyParams', () => {
+  it('validates numeric bounds and cross-field window ordering', () => {
+    const ok = validateStrategyParams(MA_STRATEGY, { short_window: '5', long_window: '20', hold_days: '5', position_size_pct: '0.1' }, 'strategy_select')
+    expect(ok.valid).toBe(true)
+    const bad = validateStrategyParams(MA_STRATEGY, { short_window: '30', long_window: '20' }, 'strategy_select')
+    expect(bad.valid).toBe(false)
+    expect(bad.errors.join(' ')).toContain('short_window')
+  })
+
+  it('skips backtest supported_modes check for screener entry', () => {
+    const res = validateStrategyParams(MA_STRATEGY, { short_window: '5', long_window: '20' }, 'screener')
+    expect(res.valid).toBe(true)
   })
 })

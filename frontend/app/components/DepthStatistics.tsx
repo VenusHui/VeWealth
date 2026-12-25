@@ -1,6 +1,6 @@
 'use client'
 
-import { InfoPill, MetricCard } from './ui-shell'
+import { MetricCard } from './ui-shell'
 import type { VolumeProfileData } from '../lib/depthChartUtils'
 
 interface DepthStatisticsProps {
@@ -16,7 +16,7 @@ export default function DepthStatistics({ volumeProfile }: DepthStatisticsProps)
   const vaWidth = value_area.vah - value_area.val
 
   return (
-    <div className="grid grid-cols-2 gap-4 md:grid-cols-4 xl:grid-cols-6">
+    <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4 xl:grid-cols-6">
       <MetricCard
         label="POC (最大成交量)"
         value={`¥${poc.price.toFixed(2)}`}

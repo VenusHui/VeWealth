@@ -1,7 +1,8 @@
-import type { Metadata } from 'next'
+import type { Metadata, Viewport } from 'next'
 import 'antd/dist/reset.css'
 import './globals.css'
 import Navbar from './components/Navbar'
+import AntdThemeProvider from './components/AntdThemeProvider'
 
 export const metadata: Metadata = {
   title: 'VeWealth - A股股票分析平台',
@@ -11,19 +12,34 @@ export const metadata: Metadata = {
   },
 }
 
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#f3f5f8' },
+    { media: '(prefers-color-scheme: dark)', color: '#070b12' },
+  ],
+}
+
+const THEME_BOOTSTRAP_SCRIPT = `(function(){try{var t=localStorage.getItem('vewealth_theme');if(t!=='dark'&&t!=='light'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}document.documentElement.dataset.theme=t}catch(e){}})();`
+
 export default function RootLayout({
   children,
 }: {
   children: React.ReactNode
 }) {
   return (
-    <html lang="zh-CN">
+    <html lang="zh-CN" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_BOOTSTRAP_SCRIPT }} />
+      </head>
       <body>
-        {/* 顶部品牌色发丝线：导航区以上的第一道视觉识别 */}
-        <div className="h-0.5 shrink-0 bg-gradient-to-r from-[var(--brand)] via-[var(--brand)] to-transparent" aria-hidden="true" />
         <a href="#main-content" className="skip-link">跳到主要内容</a>
-        <Navbar />
-        <main id="main-content">{children}</main>
+        <AntdThemeProvider>
+          <Navbar />
+          <main id="main-content">{children}</main>
+        </AntdThemeProvider>
       </body>
     </html>
   )

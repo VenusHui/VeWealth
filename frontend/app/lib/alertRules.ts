@@ -50,27 +50,40 @@ export const ALERT_CONDITIONS: Array<{
     value: 'price_above',
     label: '价格上破',
     thresholdKind: 'price',
-    hint: '最新价 >= 目标价时触发卖出/突破提醒',
+    hint: '最新价 ≥ 目标价时触发突破提醒',
   },
   {
     value: 'price_below',
     label: '价格下破',
     thresholdKind: 'price',
-    hint: '最新价 <= 目标价时触发买入/跌破提醒',
+    hint: '最新价 ≤ 目标价时触发跌破提醒',
   },
   {
     value: 'gmm_buy',
     label: 'GMM 买入区',
     thresholdKind: 'density',
-    hint: '密度百分位 <= 1 - 阈值 时触发',
+    hint: 'GMM 密度 ≤ 1 − 阈值时触发买入提醒',
   },
   {
     value: 'gmm_sell',
     label: 'GMM 卖出区',
     thresholdKind: 'density',
-    hint: '密度百分位 >= 阈值 时触发',
+    hint: 'GMM 密度 ≥ 阈值时触发卖出提醒',
   },
 ]
+
+export const ALERT_TIMEFRAMES: Array<{ value: string; label: string }> = [
+  { value: '1min', label: '1 分钟' },
+  { value: '5min', label: '5 分钟' },
+  { value: '15min', label: '15 分钟' },
+  { value: '30min', label: '30 分钟' },
+  { value: '60min', label: '60 分钟' },
+  { value: 'daily', label: '日线' },
+]
+
+export function timeframeLabel(timeframe: string): string {
+  return ALERT_TIMEFRAMES.find((item) => item.value === timeframe)?.label || timeframe
+}
 
 export function conditionLabel(condition: string): string {
   return ALERT_CONDITIONS.find((item) => item.value === condition)?.label || condition
@@ -80,12 +93,58 @@ export function conditionThresholdKind(condition: AlertCondition): 'price' | 'de
   return ALERT_CONDITIONS.find((item) => item.value === condition)?.thresholdKind || 'price'
 }
 
-export function describeRule(rule: AlertRule): string {
-  const threshold = rule.threshold ?? 0
-  if (rule.condition === 'price_above') return `价格 >= ¥${threshold.toFixed(2)}`
-  if (rule.condition === 'price_below') return `价格 <= ¥${threshold.toFixed(2)}`
-  if (rule.condition === 'gmm_buy') return `GMM 密度 <= ${((1 - threshold) * 100).toFixed(0)}%`
-  return `GMM 密度 >= ${(threshold * 100).toFixed(0)}%`
+/** 将条件与阈值渲染为人类可读的触发条件，例如「最新价 ≥ ¥1800.00」「GMM 密度 ≤ 30%」。 */
+export function describeCondition(condition: string, threshold?: number | null): string {
+  const value = threshold ?? 0
+  if (condition === 'price_above') return `最新价 ≥ ¥${value.toFixed(2)}`
+  if (condition === 'price_below') return `最新价 ≤ ¥${value.toFixed(2)}`
+  if (condition === 'gmm_buy') return `GMM 密度 ≤ ${((1 - value) * 100).toFixed(0)}%（买入区）`
+  if (condition === 'gmm_sell') return `GMM 密度 ≥ ${(value * 100).toFixed(0)}%（卖出区）`
+  return condition
+}
+
+export function describeRule(rule: Pick<AlertRule, 'condition' | 'threshold'>): string {
+  return describeCondition(rule.condition, rule.threshold)
+}
+
+/** 组装完整规则句子，用于新建/编辑弹窗的实时预览。 */
+export function describeRuleSentence(params: {
+  stockCode: string
+  stockName?: string | null
+  condition: AlertCondition
+  threshold?: number | null
+  timeframe: string
+}): string {
+  const target = params.stockName ? `${params.stockName}(${params.stockCode || '—'})` : params.stockCode || '—'
+  return `当 ${target} 在${timeframeLabel(params.timeframe)}周期满足「${describeCondition(params.condition, params.threshold)}」时，通过微信提醒我。`
+}
+
+export interface PriceDistance {
+  triggered: boolean
+  near: boolean
+  /** 相对现价的距离百分比（绝对值）。 */
+  pct: number
+  /** 绝对价差（绝对值）。 */
+  amount: number
+  text: string
+}
+
+/** 计算价格类规则相对现价的触发距离；非价格规则或无有效行情时返回 null。 */
+export function computePriceDistance(
+  condition: AlertCondition,
+  threshold: number | null | undefined,
+  currentPrice: number | null | undefined,
+): PriceDistance | null {
+  if (condition !== 'price_above' && condition !== 'price_below') return null
+  const target = Number(threshold)
+  const price = Number(currentPrice)
+  if (!Number.isFinite(target) || target <= 0 || !Number.isFinite(price) || price <= 0) return null
+  const triggered = condition === 'price_above' ? price >= target : price <= target
+  const amount = Math.abs(target - price)
+  const pct = (amount / price) * 100
+  const near = !triggered && pct <= 3
+  const text = triggered ? '已达触发条件' : `距触发 ${pct.toFixed(2)}%`
+  return { triggered, near, pct, amount, text }
 }
 
 export function ruleToAlertLevel(rule: AlertRule): AlertLevel | null {

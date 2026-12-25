@@ -1,7 +1,8 @@
 import type { MainTab } from './types'
 
 const mainTabs: { key: MainTab; label: string; hint: string }[] = [
-  { key: 'records', label: '回测记录', hint: '任务与结果' },
+  { key: 'records', label: '回测记录', hint: '任务与历史结果' },
+  { key: 'create', label: '新建回测', hint: '配置与提交' },
   { key: 'detail', label: '结果详情', hint: '成交与快照' },
   { key: 'strategies', label: '策略管理', hint: '代码与状态' },
 ]
@@ -14,24 +15,27 @@ export function MainTabSwitcher({
   onChange: (tab: MainTab) => void
 }) {
   return (
-    <div className="ve-panel p-2.5">
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-        {mainTabs.map((tab) => (
+    <div className="ve-panel grid grid-cols-2 gap-1 p-1.5 sm:grid-cols-4" role="tablist" aria-label="回测视图">
+      {mainTabs.map((tab) => {
+        const active = activeTab === tab.key
+        return (
           <button
             key={tab.key}
             type="button"
+            role="tab"
+            aria-selected={active}
             onClick={() => onChange(tab.key)}
-            className={`flex flex-col items-start gap-0.5 rounded-[var(--radius-control)] border px-4 py-3 text-left transition ${
-              activeTab === tab.key
-                ? 'border-[var(--brand-line)] bg-[var(--brand-soft)]'
-                : 'border-[var(--border-subtle)] bg-[var(--surface-subtle)]'
+            className={`flex flex-col items-start gap-0.5 rounded-[var(--radius-control)] px-3 py-2 text-left transition-colors ${
+              active
+                ? 'bg-[var(--brand-soft)] text-[var(--brand-strong)] shadow-[inset_0_0_0_1px_var(--brand-line)]'
+                : 'text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-strong)]'
             }`}
           >
-            <div className="text-sm font-semibold text-[var(--text-strong)]">{tab.label}</div>
-            <div className="text-xs uppercase tracking-[0.16em] text-[var(--text-dim)]">{tab.hint}</div>
+            <span className="text-[13px] font-semibold">{tab.label}</span>
+            <span className="text-[10px] uppercase tracking-[0.12em] opacity-70">{tab.hint}</span>
           </button>
-        ))}
-      </div>
+        )
+      })}
     </div>
   )
 }

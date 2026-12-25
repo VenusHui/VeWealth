@@ -251,11 +251,13 @@ export function validateStrategyParams(
   if (!strategy) return { valid: true, errors }
 
   const supported = strategy.supported_modes
-  if (Array.isArray(supported) && supported.length > 0 && !supported.includes(mode)) {
+  if (mode !== 'screener' && Array.isArray(supported) && supported.length > 0 && !supported.includes(mode)) {
     errors.push(`策略「${strategy.name}」不支持当前回测模式`)
   }
 
   strategy.param_schema.forEach((p) => {
+    // 选股入口不展示也不提交仅回测执行参数，因此不要求这些字段
+    if (mode === 'screener' && EXECUTION_ONLY_PARAMS.has(p.key)) return
     const val = raw[p.key] ?? ''
     if (p.type !== 'int' && p.type !== 'float') {
       return

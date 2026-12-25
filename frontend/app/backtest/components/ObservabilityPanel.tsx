@@ -61,7 +61,7 @@ export function ObservabilityPanel({
     <section className="ve-panel">
       <div className="mb-5 flex flex-col gap-4 border-b border-[var(--border-subtle)] pb-4 md:flex-row md:items-start md:justify-between">
         <div className="flex items-center gap-2">
-          <h2 className="text-xl font-semibold tracking-tight text-[var(--text-strong)]">运行观测</h2>
+          <h2 className="text-base font-semibold tracking-tight text-[var(--text-strong)]">运行观测</h2>
           {loading ? <span className="inline-block h-2 w-2 rounded-full bg-[var(--brand)] animate-pulse" title="加载中" /> : null}
         </div>
         <Button type="default" onClick={onRefresh} loading={loading}>
@@ -85,26 +85,26 @@ export function ObservabilityPanel({
         <div className="space-y-4">
           {/* 股票池 + 任务计数 */}
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-            <div className="rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--panel)] px-3 py-2.5">
-              <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-dim)]">股票池总数</div>
+            <div className="rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2.5">
+              <div className="ve-kv-label">股票池总数</div>
               <div className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--text-strong)]">
                 {(universe?.total_active ?? 0).toLocaleString()}
               </div>
             </div>
-            <div className="rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--panel)] px-3 py-2.5">
-              <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-dim)]">非ST</div>
+            <div className="rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2.5">
+              <div className="ve-kv-label">非ST</div>
               <div className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--text-strong)]">
                 {(universe?.non_st_active ?? 0).toLocaleString()}
               </div>
             </div>
-            <div className="rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--panel)] px-3 py-2.5">
-              <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-dim)]">ST</div>
+            <div className="rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2.5">
+              <div className="ve-kv-label">ST</div>
               <div className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--text-strong)]">
                 {(universe?.st_active ?? 0).toLocaleString()}
               </div>
             </div>
-            <div className="rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--panel)] px-3 py-2.5">
-              <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-dim)]">回测记录</div>
+            <div className="rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2.5">
+              <div className="ve-kv-label">回测记录</div>
               <div className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--text-strong)]">
                 {(counters?.runs?.total ?? 0).toLocaleString()}
               </div>
@@ -126,7 +126,7 @@ export function ObservabilityPanel({
             <div className="space-y-3">
               <div className="text-sm font-semibold text-[var(--text-strong)]">最近扫描诊断</div>
               {runs.map((run) => (
-                <div key={run.run_id} className="rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--panel)] p-4">
+                <div key={run.run_id} className="ve-list-card">
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0">
                       <span className="font-medium text-[var(--text-strong)]">{run.name || `扫描 #${run.run_id}`}</span>
@@ -139,7 +139,7 @@ export function ObservabilityPanel({
               ))}
             </div>
           ) : (
-            <div className="rounded-[var(--radius-card)] border border-dashed border-[var(--border)] px-4 py-6 text-center text-sm text-[var(--text-dim)]">
+            <div className="rounded-[var(--radius-card)] border border-dashed border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-6 text-center text-sm text-[var(--text-dim)]">
               暂无带诊断的全市场扫描记录，运行一次 strategy_select 回测后这里会显示漏斗。
             </div>
           )}
