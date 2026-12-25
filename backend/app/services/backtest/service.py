@@ -594,6 +594,11 @@ class BacktestService:
         summary_payload = dict(result["summary"] or {})
         summary_payload["positions_snapshot"] = enriched_snapshots
         summary_payload["mode"] = request.mode
+        summary_payload["universe_type"] = request.universe_type
+        if request.mode == "strategy_select" and request.universe_type == "custom":
+            summary_payload["pool_symbols"] = [
+                s.strip() for s in request.pool_symbols if s.strip()
+            ]
         if result.get("diagnostics") is not None:
             summary_payload["diagnostics"] = result["diagnostics"]
 
@@ -1747,6 +1752,43 @@ class BacktestService:
         symbol_list = run.symbols or []
         symbol_count = len(symbol_list)
 
+        summary = run.summary if isinstance(run.summary, dict) else {}
+        stored_mode = summary.get("mode")
+        if stored_mode in ("manual_symbols", "strategy_select"):
+            mode = str(stored_mode)
+        else:
+            mode = (
+                "strategy_select" if "boards" in strategy_params else "manual_symbols"
+            )
+
+        diagnostics = summary.get("diagnostics")
+        effective_filter = (
+            diagnostics.get("effective_universe_filter")
+            if isinstance(diagnostics, dict)
+            else None
+        )
+        universe_source = (
+            effective_filter.get("universe_source")
+            if isinstance(effective_filter, dict)
+            else None
+        )
+        stored_universe_type = summary.get("universe_type")
+        if stored_universe_type in ("all", "custom"):
+            universe_type = str(stored_universe_type)
+        elif mode == "strategy_select":
+            universe_type = "custom" if universe_source == "custom" else "all"
+        else:
+            universe_type = "all"
+
+        pool_symbols: list[str] = []
+        if mode == "strategy_select" and universe_type == "custom":
+            stored_pool = summary.get("pool_symbols")
+            if isinstance(stored_pool, list):
+                pool_symbols = [str(item) for item in stored_pool]
+            else:
+                # 历史记录未单独保存 pool_symbols 时，custom 模式的 symbols 即解析后的股票池
+                pool_symbols = [str(item) for item in symbol_list]
+
         sql_preview = (
             "SELECT stock_code FROM security_universe "
             "WHERE is_active = true "
@@ -1758,6 +1800,10 @@ class BacktestService:
         return {
             "run_id": run.id,
             "strategy_id": run.strategy_id,
+            "mode": mode,
+            "universe_type": universe_type,
+            "pool_symbols": pool_symbols,
+            "initial_cash": run.initial_cash,
             "strategy_params": strategy_params,
             "cost_config": run.cost_config or {},
             "benchmark": run.benchmark,
@@ -1766,6 +1812,7 @@ class BacktestService:
                 "preview": symbol_list[:50],
                 "truncated": symbol_count > 50,
             },
+            "symbols_full": [str(item) for item in symbol_list],
             "date_range": {
                 "start_date": run.start_date,
                 "end_date": run.end_date,

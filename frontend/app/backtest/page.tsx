@@ -56,6 +56,10 @@ function handleAuthError(err: unknown): boolean {
   return false
 }
 
+function toStringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.map((item) => String(item)) : []
+}
+
 function syncBacktestUrl(tab: MainTab, runId?: number | null) {
   if (typeof window === 'undefined') return
   const url = new URL(window.location.href)
@@ -679,20 +683,43 @@ export default function BacktestPage() {
       setStrategyParams(defaults)
 
       const boardsRaw = rawParams.boards
-      const inferredMode: 'manual_symbols' | 'strategy_select' = boardsRaw != null ? 'strategy_select' : 'manual_symbols'
+      const storedMode = config.mode
+      const inferredMode: 'manual_symbols' | 'strategy_select' =
+        storedMode === 'manual_symbols' || storedMode === 'strategy_select'
+          ? storedMode
+          : boardsRaw != null
+            ? 'strategy_select'
+            : 'manual_symbols'
       setMode(inferredMode)
+
+      const symbolsConfig = (config.symbols as { preview?: unknown } | undefined) || {}
+      const previewList = toStringList(symbolsConfig.preview)
+      const symbolsFull = toStringList(config.symbols_full)
+      const poolList = toStringList(config.pool_symbols)
+
       if (inferredMode === 'strategy_select') {
-        setUniverseType('all')
+        const resolvedUniverseType: 'all' | 'custom' = config.universe_type === 'custom' ? 'custom' : 'all'
+        setUniverseType(resolvedUniverseType)
         if (Array.isArray(boardsRaw)) {
           const boards = boardsRaw.filter((b): b is BoardKey => ['main', 'gem', 'star', 'bse'].includes(String(b)))
           if (boards.length > 0) setBoardFilters(boards)
         }
         setExcludeSt(rawParams.exclude_st !== false)
-      } else {
-        const symbolsConfig = config.symbols as { preview?: unknown } | undefined
-        if (Array.isArray(symbolsConfig?.preview)) {
-          setSymbols(symbolsConfig.preview.map(String).join(', '))
+        if (resolvedUniverseType === 'custom') {
+          const pool = poolList.length > 0 ? poolList : symbolsFull.length > 0 ? symbolsFull : previewList
+          setPoolSymbols(pool.join(', '))
+        } else {
+          setPoolSymbols('')
         }
+      } else {
+        setUniverseType('all')
+        const fullSymbols = symbolsFull.length > 0 ? symbolsFull : previewList
+        setSymbols(fullSymbols.join(', '))
+      }
+
+      const reusedCash = Number(config.initial_cash)
+      if (Number.isFinite(reusedCash) && reusedCash > 0) {
+        setInitialCash(String(reusedCash))
       }
       const dateRange = config.date_range as { start_date?: string; end_date?: string } | undefined
       if (dateRange?.start_date) setStartDate(dateRange.start_date)

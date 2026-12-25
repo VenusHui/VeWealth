@@ -167,7 +167,10 @@ export function ScreenerResultsTable({
       const parts = [`新增 ${added} 只`]
       if (exists > 0) parts.push(`已存在 ${exists} 只`)
       if (failed > 0) parts.push(`失败 ${failed} 只`)
-      message.success(`批量加入监控：${parts.join('，')}`)
+      const summary = `批量加入监控：${parts.join('，')}`
+      if (failed === 0) message.success(summary)
+      else if (added > 0) message.warning(summary)
+      else message.error(summary)
     } finally {
       setBulkAdding(false)
     }

@@ -3,6 +3,7 @@ import {
   computePriceDistance,
   describeCondition,
   describeRuleSentence,
+  nextThresholdForCondition,
   timeframeLabel,
 } from './alertRules'
 
@@ -56,5 +57,19 @@ describe('computePriceDistance', () => {
     const far = computePriceDistance('price_below', 80, 100)
     expect(far?.near).toBe(false)
     expect(far?.text).toBe('距触发 20.00%')
+  })
+})
+
+describe('nextThresholdForCondition', () => {
+  it('clears a density threshold when switching to price conditions', () => {
+    expect(nextThresholdForCondition('price_above', 0.7)).toBeNull()
+    expect(nextThresholdForCondition('price_below', 1)).toBeNull()
+    expect(nextThresholdForCondition('price_above', 1680)).toBe(1680)
+  })
+
+  it('keeps or seeds a density threshold when switching to GMM conditions', () => {
+    expect(nextThresholdForCondition('gmm_buy', 0.6)).toBe(0.6)
+    expect(nextThresholdForCondition('gmm_sell', null)).toBe(0.7)
+    expect(nextThresholdForCondition('gmm_buy', 1680)).toBe(0.7)
   })
 })

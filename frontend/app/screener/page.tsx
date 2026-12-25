@@ -124,6 +124,7 @@ export default function ScreenerPage() {
   const [lastScanConfig, setLastScanConfig] = useState<ScanConfigSnapshot | null>(null)
   const [cancelling, setCancelling] = useState(false)
   const resultsRef = useRef<HTMLDivElement>(null)
+  const activeScanIdRef = useRef('')
 
   // Scan history
   const [scanHistory, setScanHistory] = useState<ScanListItem[]>([])
@@ -160,6 +161,10 @@ export default function ScreenerPage() {
     )
   }, [selectedPreset, strategyId, strategyParams, boardFilters, excludeSt])
 
+  useEffect(() => {
+    activeScanIdRef.current = scan.scan_id
+  }, [scan.scan_id])
+
   const fetchScanHistory = useCallback(async () => {
     if (!isAuthenticated()) return
     setHistoryLoading(true)
@@ -176,9 +181,11 @@ export default function ScreenerPage() {
 
   const loadScanById = useCallback(
     async (scanId: string) => {
+      activeScanIdRef.current = scanId
       try {
         setError('')
         const data = await apiGet<ScanResponseShape>(`/screener/scans/${scanId}`)
+        if (activeScanIdRef.current !== scanId) return
         const historyItem = scanHistory.find((item) => item.scan_id === scanId)
         setLastScanConfig(null)
         setScan(toScanState(data, { strategyName: historyItem?.strategy_name, fromHistory: true }))
@@ -234,6 +241,7 @@ export default function ScreenerPage() {
           try {
             const detail = await apiGet<ScanResponseShape>(`/screener/scans/${latest.scan_id}`)
             if (!cancelled) {
+              activeScanIdRef.current = detail.scan_id || latest.scan_id
               setScan(toScanState(detail, { strategyName: latest.strategy_name, fromHistory: true }))
             }
           } catch {
@@ -280,12 +288,15 @@ export default function ScreenerPage() {
   // Poll scan status
   useEffect(() => {
     if (scan.status !== 'scanning' || !scan.scan_id) return
+    const scanId = scan.scan_id
     let inFlight = false
     const timer = setInterval(async () => {
       if (inFlight) return
       inFlight = true
       try {
-        const data = await apiGet<ScanResponseShape>(`/screener/scans/${scan.scan_id}`)
+        const data = await apiGet<ScanResponseShape>(`/screener/scans/${scanId}`)
+        // 用户可能已切换到历史扫描或发起新扫描，丢弃过期响应
+        if (activeScanIdRef.current !== scanId) return
         const next = toScanState(data, {
           strategyName: scan.strategy_name,
           fromHistory: scan.fromHistory,
@@ -323,6 +334,7 @@ export default function ScreenerPage() {
     }
     try {
       setError('')
+      activeScanIdRef.current = ''
       setLastScanConfig({
         strategyId,
         strategyParams: { ...strategyParams },
@@ -350,6 +362,7 @@ export default function ScreenerPage() {
         exclude_st: excludeSt,
       })
       const next = toScanState(data, { strategyName: selectedStrategy?.name, fromHistory: false })
+      activeScanIdRef.current = next.scan_id
       setScan(next)
       if (next.status !== 'scanning') void fetchScanHistory()
       if (typeof window !== 'undefined' && window.matchMedia('(max-width: 1023px)').matches) {
@@ -367,7 +380,9 @@ export default function ScreenerPage() {
     setCancelling(true)
     try {
       const data = await apiPost<ScanResponseShape>(`/screener/scans/${scan.scan_id}/cancel`)
-      setScan(toScanState(data, { strategyName: scan.strategy_name, fromHistory: scan.fromHistory }))
+      const next = toScanState(data, { strategyName: scan.strategy_name, fromHistory: scan.fromHistory })
+      activeScanIdRef.current = next.scan_id
+      setScan(next)
       message.info('已请求取消扫描')
       void fetchScanHistory()
     } catch (err) {

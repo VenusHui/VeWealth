@@ -93,6 +93,17 @@ export function conditionThresholdKind(condition: AlertCondition): 'price' | 'de
   return ALERT_CONDITIONS.find((item) => item.value === condition)?.thresholdKind || 'price'
 }
 
+/** 切换预警条件时，为新的阈值类型选择合理的初始值（避免密度阈值 0.7 被当成 ¥0.70 目标价）。 */
+export function nextThresholdForCondition(
+  next: AlertCondition,
+  previous: number | null,
+): number | null {
+  if (conditionThresholdKind(next) === 'density') {
+    return previous != null && previous > 0 && previous <= 1 ? previous : 0.7
+  }
+  return previous != null && previous > 1 ? previous : null
+}
+
 /** 将条件与阈值渲染为人类可读的触发条件，例如「最新价 ≥ ¥1800.00」「GMM 密度 ≤ 30%」。 */
 export function describeCondition(condition: string, threshold?: number | null): string {
   const value = threshold ?? 0

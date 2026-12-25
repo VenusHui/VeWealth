@@ -785,6 +785,98 @@ class PointInTimeUniverseTests(unittest.TestCase):
         self.assertTrue(diagnostics["degraded"])
         self.assertTrue(any("行情覆盖不完整" in w for w in result["warnings"]))
 
+    # get_run_strategy_config reuse metadata
+    def test_get_run_strategy_config_returns_reuse_metadata(self):
+        run = SimpleNamespace(
+            id=7,
+            strategy_id="gmm_volume_v1",
+            strategy_params={
+                "boards": ["main", "gem"],
+                "exclude_st": False,
+                "threshold": 0.7,
+            },
+            symbols=["600519", "300750"],
+            summary={
+                "mode": "strategy_select",
+                "universe_type": "custom",
+                "pool_symbols": ["600519", "300750"],
+                "diagnostics": {},
+            },
+            initial_cash=250000.0,
+            cost_config={"commission_rate": 0.0003},
+            benchmark="000001.SH",
+            start_date=date(2025, 1, 1),
+            end_date=date(2026, 1, 1),
+            name="custom pool",
+            status="completed",
+            created_at=datetime(2026, 1, 1),
+        )
+        with patch.object(self.service, "get_run", return_value=run):
+            config = self.service.get_run_strategy_config(
+                7, current_user=SimpleNamespace(id=1), db=None
+            )
+        self.assertEqual(config["mode"], "strategy_select")
+        self.assertEqual(config["universe_type"], "custom")
+        self.assertEqual(config["pool_symbols"], ["600519", "300750"])
+        self.assertEqual(config["symbols_full"], ["600519", "300750"])
+        self.assertEqual(config["initial_cash"], 250000.0)
+
+    def test_get_run_strategy_config_legacy_manual_keeps_full_symbols(self):
+        symbols = [f"{i:06d}" for i in range(1, 61)]
+        run = SimpleNamespace(
+            id=8,
+            strategy_id="gmm_volume_v1",
+            strategy_params={"hold_days": 5},
+            symbols=symbols,
+            summary={"mode": "manual_symbols"},
+            initial_cash=100000.0,
+            cost_config={},
+            benchmark=None,
+            start_date=date(2025, 1, 1),
+            end_date=date(2026, 1, 1),
+            name="manual",
+            status="completed",
+            created_at=datetime(2026, 1, 1),
+        )
+        with patch.object(self.service, "get_run", return_value=run):
+            config = self.service.get_run_strategy_config(
+                8, current_user=SimpleNamespace(id=1), db=None
+            )
+        self.assertEqual(config["mode"], "manual_symbols")
+        self.assertEqual(config["universe_type"], "all")
+        self.assertEqual(config["symbols_full"], symbols)
+        self.assertEqual(len(config["symbols"]["preview"]), 50)
+        self.assertTrue(config["symbols"]["truncated"])
+
+    def test_get_run_strategy_config_infers_legacy_custom_pool(self):
+        run = SimpleNamespace(
+            id=9,
+            strategy_id="gmm_volume_v1",
+            strategy_params={"boards": ["main"], "exclude_st": True},
+            symbols=["600519", "000001"],
+            summary={
+                "mode": "strategy_select",
+                "diagnostics": {
+                    "effective_universe_filter": {"universe_source": "custom"}
+                },
+            },
+            initial_cash=120000.0,
+            cost_config={},
+            benchmark=None,
+            start_date=date(2025, 1, 1),
+            end_date=date(2026, 1, 1),
+            name="legacy custom",
+            status="completed",
+            created_at=datetime(2026, 1, 1),
+        )
+        with patch.object(self.service, "get_run", return_value=run):
+            config = self.service.get_run_strategy_config(
+                9, current_user=SimpleNamespace(id=1), db=None
+            )
+        self.assertEqual(config["universe_type"], "custom")
+        self.assertEqual(config["pool_symbols"], ["600519", "000001"])
+        self.assertEqual(config["symbols_full"], ["600519", "000001"])
+
 
 if __name__ == "__main__":
     unittest.main()

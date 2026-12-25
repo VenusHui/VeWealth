@@ -11,6 +11,7 @@ import {
   computePriceDistance,
   conditionThresholdKind,
   createAlertRule,
+  nextThresholdForCondition,
   describeRuleSentence,
   updateAlertRule,
   type AlertCondition,
@@ -215,11 +216,7 @@ export function AlertRuleModal({
   const handleConditionChange = (next: AlertCondition) => {
     setCondition(next)
     setErrors((prev) => ({ ...prev, threshold: undefined }))
-    if (conditionThresholdKind(next) === 'density') {
-      setThreshold((prev) => (prev != null && prev > 0 && prev <= 1 ? prev : 0.7))
-    } else {
-      setThreshold((prev) => (prev != null && prev > 0 ? prev : null))
-    }
+    setThreshold((prev) => nextThresholdForCondition(next, prev))
   }
 
   const isDensity = conditionThresholdKind(condition) === 'density'
