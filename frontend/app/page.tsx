@@ -33,22 +33,22 @@ const INDEX_LABELS: Record<string, string> = {
 }
 
 const HERO_CANDLES = [
-  { x: 18, open: 122, close: 106, high: 128, low: 102, up: true },
-  { x: 40, open: 108, close: 118, high: 124, low: 104, up: false },
-  { x: 62, open: 118, close: 112, high: 126, low: 108, up: true },
-  { x: 84, open: 112, close: 130, high: 136, low: 110, up: false },
-  { x: 106, open: 130, close: 124, high: 138, low: 120, up: true },
-  { x: 128, open: 124, close: 146, high: 150, low: 122, up: false },
-  { x: 150, open: 146, close: 138, high: 152, low: 134, up: true },
-  { x: 172, open: 138, close: 156, high: 162, low: 136, up: false },
-  { x: 194, open: 156, close: 148, high: 164, low: 144, up: true },
-  { x: 216, open: 148, close: 166, high: 172, low: 146, up: false },
-  { x: 238, open: 166, close: 160, high: 174, low: 156, up: true },
-  { x: 260, open: 160, close: 178, high: 184, low: 158, up: false },
-  { x: 282, open: 178, close: 170, high: 186, low: 166, up: true },
-  { x: 304, open: 170, close: 188, high: 194, low: 168, up: false },
-  { x: 326, open: 188, close: 180, high: 196, low: 176, up: true },
-  { x: 348, open: 180, close: 198, high: 204, low: 178, up: false },
+  { x: 18, open: 122, close: 106, high: 128, low: 102 },
+  { x: 40, open: 108, close: 118, high: 124, low: 104 },
+  { x: 62, open: 118, close: 112, high: 126, low: 108 },
+  { x: 84, open: 112, close: 130, high: 136, low: 110 },
+  { x: 106, open: 130, close: 124, high: 138, low: 120 },
+  { x: 128, open: 124, close: 146, high: 150, low: 122 },
+  { x: 150, open: 146, close: 138, high: 152, low: 134 },
+  { x: 172, open: 138, close: 156, high: 162, low: 136 },
+  { x: 194, open: 156, close: 148, high: 164, low: 144 },
+  { x: 216, open: 148, close: 166, high: 172, low: 146 },
+  { x: 238, open: 166, close: 160, high: 174, low: 156 },
+  { x: 260, open: 160, close: 178, high: 184, low: 158 },
+  { x: 282, open: 178, close: 170, high: 186, low: 166 },
+  { x: 304, open: 170, close: 188, high: 194, low: 168 },
+  { x: 326, open: 188, close: 180, high: 196, low: 176 },
+  { x: 348, open: 180, close: 198, high: 204, low: 178 },
 ]
 
 function HeroTerminalPreview() {
@@ -69,6 +69,7 @@ function HeroTerminalPreview() {
               <span className="h-2 w-2 rounded-full bg-[var(--brand)]" />
             </span>
             <span className="font-mono text-[11px] text-[var(--text-muted)]">600519 · 贵州茅台</span>
+            <span className="ve-info-pill">示例数据</span>
           </div>
           <span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--text-dim)]">
             <span className="ve-live-dot" aria-hidden="true" />
@@ -114,7 +115,8 @@ function HeroTerminalPreview() {
             strokeLinejoin="round"
           />
           {HERO_CANDLES.map((c) => {
-            const color = c.up ? 'var(--up)' : 'var(--down)'
+            const up = c.close >= c.open
+            const color = up ? 'var(--up)' : 'var(--down)'
             const top = Math.min(c.open, c.close)
             const height = Math.max(Math.abs(c.close - c.open), 2)
             return (

@@ -3,6 +3,7 @@ import 'antd/dist/reset.css'
 import './globals.css'
 import Navbar from './components/Navbar'
 import AntdThemeProvider from './components/AntdThemeProvider'
+import { THEME_STORAGE_KEY } from './lib/theme'
 
 export const metadata: Metadata = {
   title: 'VeWealth - A股股票分析平台',
@@ -22,7 +23,7 @@ export const viewport: Viewport = {
   ],
 }
 
-const THEME_BOOTSTRAP_SCRIPT = `(function(){try{var t=localStorage.getItem('vewealth_theme');if(t!=='dark'&&t!=='light'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}document.documentElement.dataset.theme=t}catch(e){}})();`
+const THEME_BOOTSTRAP_SCRIPT = `(function(){try{var t=localStorage.getItem(${JSON.stringify(THEME_STORAGE_KEY)});if(t!=='dark'&&t!=='light'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}document.documentElement.dataset.theme=t}catch(e){}})();`
 
 export default function RootLayout({
   children,

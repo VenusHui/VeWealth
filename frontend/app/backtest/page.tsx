@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, message } from 'antd'
 import dynamic from 'next/dynamic'
+import Link from 'next/link'
 import { apiClient } from '../lib/apiClient'
 import { getApiBaseUrl } from '../lib/api'
 import { clearAuth, getAuthHeader, isAuthenticated } from '../lib/auth'
@@ -76,7 +77,14 @@ export default function BacktestPage() {
   const [mounted, setMounted] = useState(false)
 
   const [strategies, setStrategies] = useState<Strategy[]>([])
-  const pendingParamsRef = useRef<Record<string, string> | null>(null)
+  const pendingParamsRef = useRef<{ strategyId: string; params: Record<string, string> } | null>(null)
+  const detailRequestSeqRef = useRef<Record<DetailTab, number>>({
+    overview: 0,
+    trades: 0,
+    rounds: 0,
+    snapshots: 0,
+    strategy: 0,
+  })
   const [strategyId, setStrategyId] = useState('')
   const [strategyParams, setStrategyParams] = useState<Record<string, string>>({})
   const [mode, setMode] = useState<'manual_symbols' | 'strategy_select'>('manual_symbols')
@@ -107,6 +115,7 @@ export default function BacktestPage() {
   const [result, setResult] = useState<BacktestResult | null>(null)
 
   const [runs, setRuns] = useState<RunItem[]>([])
+  const [detailRunOptions, setDetailRunOptions] = useState<RunItem[]>([])
   const [runsLoading, setRunsLoading] = useState(false)
   const [runsTotal, setRunsTotal] = useState(0)
   const [runsPage, setRunsPage] = useState(1)
@@ -184,6 +193,30 @@ export default function BacktestPage() {
       setRunsLoading(false)
     }
   }, [runsPage, runsPageSize])
+
+  const fetchDetailRunOptions = useCallback(async () => {
+    if (!isAuthenticated()) return
+    try {
+      const collected: RunItem[] = []
+      const pageSize = 100
+      let offset = 0
+      let total = Number.POSITIVE_INFINITY
+      while (collected.length < total) {
+        const resp = await apiClient.get(
+          `${API_BASE_URL}/api/backtest/runs?limit=${pageSize}&offset=${offset}`,
+          { headers: getAuthHeader() },
+        )
+        const list: RunItem[] = resp.data?.data || []
+        collected.push(...list)
+        total = Number(resp.data?.total || 0)
+        if (list.length < pageSize) break
+        offset += pageSize
+      }
+      setDetailRunOptions(collected)
+    } catch {
+      /* 详情页下拉回退到当前分页记录 */
+    }
+  }, [])
 
   const fetchJobs = useCallback(async (showLoading = true) => {
     if (!isAuthenticated()) return
@@ -268,7 +301,16 @@ export default function BacktestPage() {
     }
   }, [fetchJobs])
 
+  const invalidateDetailRequests = useCallback(() => {
+    const next = { ...detailRequestSeqRef.current }
+    ;(Object.keys(next) as DetailTab[]).forEach((key) => {
+      next[key] += 1
+    })
+    detailRequestSeqRef.current = next
+  }, [])
+
   const loadRunDetail = (runId: number) => {
+    invalidateDetailRequests()
     setRunOverview(null)
     setRunTrades([])
     setRunTradesTotal(0)
@@ -298,12 +340,16 @@ export default function BacktestPage() {
     snapshotOptions?: { benchmarkCode?: string; compareRunId?: number },
   ) => {
     const headers = getAuthHeader()
+    const requestSeq = (detailRequestSeqRef.current[tab] || 0) + 1
+    detailRequestSeqRef.current[tab] = requestSeq
+    const isCurrent = () => detailRequestSeqRef.current[tab] === requestSeq
     setDetailLoading((prev) => ({ ...prev, [tab]: true }))
     setDetailError((prev) => ({ ...prev, [tab]: null }))
 
     try {
       if (tab === 'overview') {
         const resp = await apiClient.get(`${API_BASE_URL}/api/backtest/runs/${runId}/overview`, { headers })
+        if (!isCurrent()) return
         setRunOverview(resp.data?.data || null)
       }
       if (tab === 'trades') {
@@ -311,6 +357,7 @@ export default function BacktestPage() {
         const ps = pageSize ?? runTradesPageSize
         const offset = (p - 1) * ps
         const resp = await apiClient.get(`${API_BASE_URL}/api/backtest/runs/${runId}/trades?limit=${ps}&offset=${offset}`, { headers })
+        if (!isCurrent()) return
         setRunTrades(resp.data?.data || [])
         setRunTradesTotal(resp.data?.total || 0)
       }
@@ -319,6 +366,7 @@ export default function BacktestPage() {
         const ps = pageSize ?? runRoundsPageSize
         const offset = (p - 1) * ps
         const resp = await apiClient.get(`${API_BASE_URL}/api/backtest/runs/${runId}/rounds?limit=${ps}&offset=${offset}`, { headers })
+        if (!isCurrent()) return
         setRunRounds(resp.data?.data || [])
         setRunRoundsTotal(resp.data?.total || 0)
       }
@@ -334,19 +382,25 @@ export default function BacktestPage() {
           apiClient.get(factsUrl, { headers }),
           apiClient.get(`${API_BASE_URL}/api/backtest/runs/${runId}/snapshots?limit=10000&offset=0`, { headers }),
         ])
+        if (!isCurrent()) return
         setRunFacts(factsResp.data?.data || null)
         setRunSnapshots(snapshotsResp.data?.data || [])
       }
       if (tab === 'strategy') {
         const resp = await apiClient.get(`${API_BASE_URL}/api/backtest/runs/${runId}/strategy-config`, { headers })
+        if (!isCurrent()) return
         setRunStrategyConfig(resp.data?.data || null)
       }
+      if (!isCurrent()) return
       // 仅成功才标记为 loaded；失败保留 error，供原地重试，避免自动重载成环
       setDetailLoaded((prev) => ({ ...prev, [tab]: true }))
     } catch {
+      if (!isCurrent()) return
       setDetailError((prev) => ({ ...prev, [tab]: '数据加载失败，请检查网络后重试' }))
     } finally {
-      setDetailLoading((prev) => ({ ...prev, [tab]: false }))
+      if (isCurrent()) {
+        setDetailLoading((prev) => ({ ...prev, [tab]: false }))
+      }
     }
   }, [runRoundsPage, runRoundsPageSize, runTradesPage, runTradesPageSize])
 
@@ -442,6 +496,13 @@ export default function BacktestPage() {
     fetchStrategyManagementList(strategyManagementPage, strategyManagementPageSize, strategyManagementQuery, strategyManagementUsable)
   }, [mounted, fetchStrategyManagementList, strategyManagementPage, strategyManagementPageSize, strategyManagementQuery, strategyManagementUsable])
 
+  useEffect(() => {
+    if (!mounted || !isAuthenticated()) return
+    if (mainTab === 'detail') {
+      void fetchDetailRunOptions()
+    }
+  }, [mounted, mainTab, fetchDetailRunOptions])
+
   const activeJobs = useMemo(
     () => jobs.filter((j) => ACTIVE_JOB_STATUSES.includes(j.status)),
     [jobs],
@@ -454,9 +515,10 @@ export default function BacktestPage() {
 
   useEffect(() => {
     if (!selectedStrategy) return
-    if (pendingParamsRef.current) {
-      setStrategyParams(pendingParamsRef.current)
-      pendingParamsRef.current = null
+    const pending = pendingParamsRef.current
+    pendingParamsRef.current = null
+    if (pending && pending.strategyId === selectedStrategy.strategy_id) {
+      setStrategyParams(pending.params)
       return
     }
     const defaults: Record<string, string> = {}
@@ -651,7 +713,9 @@ export default function BacktestPage() {
       target.param_schema.forEach((p) => {
         defaults[p.key] = String(p.default ?? '')
       })
-      pendingParamsRef.current = defaults
+      if (sid !== strategyId) {
+        pendingParamsRef.current = { strategyId: sid, params: defaults }
+      }
       setStrategyId(sid)
       setStrategyParams(defaults)
       const supported = target.supported_modes
@@ -661,7 +725,7 @@ export default function BacktestPage() {
       changeMainTab('create')
       message.success(`已载入策略：${target.name}`)
     },
-    [strategies, mode, changeMainTab],
+    [strategies, strategyId, mode, changeMainTab],
   )
 
   const handleReuseConfig = useCallback(
@@ -678,7 +742,9 @@ export default function BacktestPage() {
         const value = rawParams[p.key]
         defaults[p.key] = value != null ? String(value) : String(p.default ?? '')
       })
-      pendingParamsRef.current = defaults
+      if (sid !== strategyId) {
+        pendingParamsRef.current = { strategyId: sid, params: defaults }
+      }
       setStrategyId(sid)
       setStrategyParams(defaults)
 
@@ -733,7 +799,7 @@ export default function BacktestPage() {
       changeMainTab('create')
       message.success('已载入上次回测配置，请确认后提交')
     },
-    [strategies, changeMainTab],
+    [strategies, strategyId, changeMainTab],
   )
 
   if (!mounted) {
@@ -751,7 +817,7 @@ export default function BacktestPage() {
         <EmptyState
           title="请先登录"
           description="登录后即可创建回测任务、查看运行观测与结果详情。"
-          action={<a href="/login" className="ve-button-primary">前往登录</a>}
+          action={<Link href="/login" className="ve-button-primary">前往登录</Link>}
         />
       </AppPage>
     )
@@ -803,6 +869,7 @@ export default function BacktestPage() {
         ) : null}
 
         {mainTab === 'create' ? (
+          <div id="backtest-panel-create" role="tabpanel" aria-labelledby="backtest-tab-create">
           <BacktestCreatePanel
             name={name}
             strategyId={strategyId}
@@ -848,9 +915,11 @@ export default function BacktestPage() {
             onSubmit={() => void handleRun()}
             onCancel={() => changeMainTab('records')}
           />
+          </div>
         ) : null}
 
         {mainTab === 'records' ? (
+          <div id="backtest-panel-records" role="tabpanel" aria-labelledby="backtest-tab-records" className="space-y-3">
           <BacktestRecordsPanel
             runs={runs}
             runsLoading={runsLoading}
@@ -878,9 +947,11 @@ export default function BacktestPage() {
             observabilityError={observabilityError}
             onRefreshObservability={fetchObservability}
           />
+          </div>
         ) : null}
 
         {mainTab === 'detail' ? (
+          <div id="backtest-panel-detail" role="tabpanel" aria-labelledby="backtest-tab-detail">
           <BacktestDetailPanel
             selectedRunId={selectedRunId}
             detailTab={detailTab}
@@ -891,7 +962,7 @@ export default function BacktestPage() {
             runRounds={runRounds}
             runSnapshots={runSnapshots}
             runFacts={runFacts}
-            allRuns={runs}
+            allRuns={detailRunOptions.length > 0 ? detailRunOptions : runs}
             benchmarkCode={snapshotBenchmarkCode}
             compareRunId={snapshotCompareRunId}
             onChangeSnapshotComparison={changeSnapshotComparison}
@@ -914,9 +985,11 @@ export default function BacktestPage() {
             onBackToRecords={() => changeMainTab('records')}
             onReuseConfig={handleReuseConfig}
           />
+          </div>
         ) : null}
 
         {mainTab === 'strategies' ? (
+          <div id="backtest-panel-strategies" role="tabpanel" aria-labelledby="backtest-tab-strategies">
           <StrategyManagementPanel
             loading={strategyManagementLoading}
             items={strategyManagementItems}
@@ -941,6 +1014,7 @@ export default function BacktestPage() {
             }}
             onUseStrategy={handleUseStrategy}
           />
+          </div>
         ) : null}
       </div>
     </AppPage>

@@ -8,6 +8,7 @@ import { formatDrawdownPct, formatPct, marketClassByDrawdown, marketClassByValue
 import { StatusTag } from './statusLabels'
 import { isActiveStage, stageLabel } from '../status'
 import { clampPct } from '../calc'
+import { formatOptionalNumber } from '../format'
 import { ObservabilityPanel } from './ObservabilityPanel'
 
 const ACTIVE_STATUSES = ['pending', 'running']
@@ -53,10 +54,7 @@ function getRecordColumns(onViewDetail: (runId: number) => void): ColumnsType<Ru
       key: 'sharpe',
       width: 80,
       align: 'right',
-      render: (v) => {
-        const num = Number(v)
-        return Number.isFinite(num) ? num.toFixed(2) : '-'
-      },
+      render: (v) => formatOptionalNumber(v),
     },
     { title: '状态', dataIndex: 'status', key: 'status', width: 85, render: (v) => <StatusTag status={v} /> },
     {
@@ -314,7 +312,7 @@ export function BacktestRecordsPanel({
                   <div className="ve-kv-value">
                     <span className={marketClassByDrawdown(r.summary?.max_drawdown)}>{formatDrawdownPct(r.summary?.max_drawdown)}</span>
                     <span className="text-[var(--text-dim)]"> / </span>
-                    <span>{Number.isFinite(Number(r.summary?.sharpe)) ? Number(r.summary?.sharpe).toFixed(2) : '-'}</span>
+                    <span>{formatOptionalNumber(r.summary?.sharpe)}</span>
                   </div>
                 </div>
               </div>

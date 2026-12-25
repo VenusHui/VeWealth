@@ -1,6 +1,6 @@
 /** 回测摘要字段的中文标签与展示顺序（纯函数，便于单测）。 */
 
-export type SummaryMetricKind = 'pct' | 'drawdown' | 'number' | 'text'
+export type SummaryMetricKind = 'pct' | 'drawdown' | 'integer' | 'number' | 'text'
 
 export interface SummaryMetricMeta {
   label: string
@@ -15,11 +15,11 @@ export const SUMMARY_METRIC_META: Record<string, SummaryMetricMeta> = {
   win_rate: { label: '胜率', kind: 'pct' },
   profit_loss_ratio: { label: '盈亏比', kind: 'number' },
   turnover: { label: '换手率', kind: 'number' },
-  total_trades: { label: '交易次数', kind: 'number' },
+  total_trades: { label: '交易次数', kind: 'integer' },
   initial_cash: { label: '初始资金', kind: 'number' },
   final_equity: { label: '期末权益', kind: 'number' },
   total_pnl: { label: '总盈亏', kind: 'number' },
-  max_drawdown_duration: { label: '最大回撤天数', kind: 'number' },
+  max_drawdown_duration: { label: '最大回撤天数', kind: 'integer' },
 }
 
 export const SUMMARY_METRIC_ORDER = [
@@ -66,4 +66,12 @@ export function orderedSummaryKeys(summary: Record<string, unknown> | null | und
   const ordered = SUMMARY_METRIC_ORDER.filter((k) => present.includes(k))
   const rest = present.filter((k) => !SUMMARY_METRIC_ORDER.includes(k))
   return [...ordered, ...rest]
+}
+
+/** 可选数值格式化：null / 空串 / 非数值统一返回 '-'，避免 Number(null) 变成 0.00。 */
+export function formatOptionalNumber(value: unknown, digits = 2): string {
+  if (value == null || value === '') return '-'
+  const num = Number(value)
+  if (!Number.isFinite(num)) return '-'
+  return digits === 0 ? Math.round(num).toLocaleString() : num.toFixed(digits)
 }

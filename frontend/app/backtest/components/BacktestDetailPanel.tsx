@@ -183,15 +183,25 @@ const holdingColumns: ColumnsType<SnapshotHolding> = [
   },
 ]
 
+function runOptionLabel(run: { id: number; name?: string }): string {
+  const name = (run.name || '').trim()
+  if (!name || name === `Run #${run.id}`) return `#${run.id}`
+  return `#${run.id} ${name}`
+}
+
 function formatSummaryMetric(key: string, value: unknown): { text: string; className: string } {
   const meta = summaryMetricMeta(key)
-  if (value == null) return { text: '—', className: 'text-[var(--text-strong)]' }
+  if (value == null || value === '') return { text: '—', className: 'text-[var(--text-strong)]' }
   if (meta.kind === 'pct') return { text: formatPct(value), className: marketClassByValue(value) }
   if (meta.kind === 'drawdown') return { text: formatDrawdownPct(value), className: marketClassByDrawdown(value) }
+  if (meta.kind === 'integer') {
+    const num = Number(value)
+    if (!Number.isFinite(num)) return { text: String(value), className: 'text-[var(--text-strong)]' }
+    return { text: Math.round(num).toLocaleString(), className: 'text-[var(--text-strong)]' }
+  }
   if (meta.kind === 'number') {
     const num = Number(value)
     if (!Number.isFinite(num)) return { text: String(value), className: 'text-[var(--text-strong)]' }
-    if (key === 'total_trades') return { text: num.toLocaleString(), className: 'text-[var(--text-strong)]' }
     return { text: num.toFixed(2), className: 'text-[var(--text-strong)]' }
   }
   return { text: String(value), className: 'text-[var(--text-strong)]' }
@@ -320,7 +330,7 @@ export function BacktestDetailPanel({
   const compareRunOptions = useMemo(
     () => (allRuns || [])
       .filter((r) => selectedRunId == null || r.id !== selectedRunId)
-      .map((r) => ({ label: `#${r.id} ${r.name}`, value: r.id })),
+      .map((r) => ({ label: runOptionLabel(r), value: r.id })),
     [allRuns, selectedRunId]
   )
 
@@ -354,7 +364,7 @@ export function BacktestDetailPanel({
     if (selectedRunId != null && !list.some((r) => r.id === selectedRunId)) {
       list.unshift({
         id: selectedRunId,
-        name: `Run #${selectedRunId}`,
+        name: '',
         status: '',
         strategy_id: '',
         start_date: '',
@@ -362,7 +372,7 @@ export function BacktestDetailPanel({
         created_at: '',
       })
     }
-    return list.map((r) => ({ value: r.id, label: `#${r.id} ${r.name || ''}`.trim() }))
+    return list.map((r) => ({ value: r.id, label: runOptionLabel(r) }))
   }, [allRuns, selectedRunId])
 
   const tabOptions = detailTabs.map((tab) => ({

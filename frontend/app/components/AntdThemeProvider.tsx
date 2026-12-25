@@ -2,8 +2,10 @@
 
 import { ConfigProvider, theme as antdTheme, type ThemeConfig } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
 import { getStoredTheme, THEME_EVENT, type ThemeMode } from '../lib/theme'
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect
 
 const FONT_FAMILY =
   "'Inter', 'SF Pro Text', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif"
@@ -77,8 +79,10 @@ function buildTheme(mode: ThemeMode): ThemeConfig {
 export default function AntdThemeProvider({ children }: { children: ReactNode }) {
   const [mode, setMode] = useState<ThemeMode>('light')
 
-  useEffect(() => {
-    setMode(getStoredTheme())
+  useIsomorphicLayoutEffect(() => {
+    const initial: ThemeMode =
+      document.documentElement.dataset.theme === 'dark' ? 'dark' : getStoredTheme()
+    setMode(initial)
     const onExternal = (event: Event) => {
       const detail = (event as CustomEvent<ThemeMode>).detail
       if (detail === 'light' || detail === 'dark') setMode(detail)

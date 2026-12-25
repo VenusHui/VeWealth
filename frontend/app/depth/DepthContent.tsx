@@ -197,6 +197,21 @@ export default function DepthContent() {
   const [showSearchResults, setShowSearchResults] = useState(false)
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
 
+  // 视口放大到桌面宽度时自动关闭移动端自选抽屉
+  useEffect(() => {
+    if (!mobileSidebarOpen) return
+    const media = window.matchMedia('(min-width: 1024px)')
+    const handleChange = () => {
+      if (media.matches) setMobileSidebarOpen(false)
+    }
+    if (media.matches) {
+      setMobileSidebarOpen(false)
+      return
+    }
+    media.addEventListener('change', handleChange)
+    return () => media.removeEventListener('change', handleChange)
+  }, [mobileSidebarOpen])
+
   const saveRecentSymbol = useCallback(
     (code: string, name: string) => {
       setRecentSymbols((prev) => {
@@ -752,6 +767,47 @@ export default function DepthContent() {
     </div>
   )
 
+  const symbolHeader = stockCode ? (
+    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+        <span className="text-base font-semibold tracking-tight text-[var(--text-strong)]">{stockName || stockCode}</span>
+        <span className="font-mono text-[11px] text-[var(--text-dim)]">{stockCode}</span>
+        {tencentQuote?.price != null ? (
+          <span className="text-base font-semibold tabular-nums text-[var(--text-strong)]">
+            ¥{Number(tencentQuote.price).toFixed(2)}
+          </span>
+        ) : null}
+        {tencentQuote?.change_pct != null ? (
+          <span
+            className={`rounded px-1.5 py-0.5 text-xs font-semibold tabular-nums ${marketClassByValue(Number(tencentQuote.change_pct))} ${
+              Number(tencentQuote.change_pct) > 0
+                ? 'bg-[var(--up-soft)]'
+                : Number(tencentQuote.change_pct) < 0
+                  ? 'bg-[var(--down-soft)]'
+                  : 'bg-[var(--surface-subtle)]'
+            }`}
+          >
+            {Number(tencentQuote.change_pct) > 0 ? '+' : ''}
+            {Number(tencentQuote.change_pct).toFixed(2)}%
+          </span>
+        ) : null}
+        {alertRules.length > 0 ? (
+          <Tag color="gold">{alertRules.filter((r) => r.enabled).length} 条预警</Tag>
+        ) : null}
+        {loading ? <Spin size="small" /> : null}
+      </div>
+      {klines.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <InfoPill>K线 {klines.length} 根</InfoPill>
+          <InfoPill>{adjust || '不复权'}</InfoPill>
+          {volumeProfile?.poc ? <InfoPill>POC ¥{volumeProfile.poc.price.toFixed(2)}</InfoPill> : null}
+          {loadingMore ? <span className="text-xs text-[var(--text-dim)]">加载更早历史…</span> : null}
+          {!hasMore && klines.length > 0 ? <span className="text-xs text-[var(--text-dim)]">已到最早数据</span> : null}
+        </div>
+      ) : null}
+    </div>
+  ) : null
+
   return (
     <div className="flex min-h-0 flex-1 gap-2 overflow-hidden p-2 md:gap-3 md:p-3">
       {/* Left sidebar: watchlist + recent */}
@@ -782,6 +838,7 @@ export default function DepthContent() {
         width={288}
         open={mobileSidebarOpen}
         onClose={() => setMobileSidebarOpen(false)}
+        rootClassName="lg:hidden"
         styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column' } }}
       >
         {sidebarBody}
@@ -934,42 +991,7 @@ export default function DepthContent() {
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-0.5">
           {klines.length > 0 ? (
             <section className="rounded-[var(--radius-panel)] border border-[var(--border-subtle)] bg-[var(--panel)] p-2.5 shadow-[var(--shadow-soft)] sm:p-3">
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
-                  <span className="text-base font-semibold tracking-tight text-[var(--text-strong)]">{stockName || stockCode}</span>
-                  {stockCode ? <span className="font-mono text-[11px] text-[var(--text-dim)]">{stockCode}</span> : null}
-                  {tencentQuote?.price != null ? (
-                    <span className="text-base font-semibold tabular-nums text-[var(--text-strong)]">
-                      ¥{Number(tencentQuote.price).toFixed(2)}
-                    </span>
-                  ) : null}
-                  {tencentQuote?.change_pct != null ? (
-                    <span
-                      className={`rounded px-1.5 py-0.5 text-xs font-semibold tabular-nums ${marketClassByValue(Number(tencentQuote.change_pct))} ${
-                        Number(tencentQuote.change_pct) > 0
-                          ? 'bg-[var(--up-soft)]'
-                          : Number(tencentQuote.change_pct) < 0
-                            ? 'bg-[var(--down-soft)]'
-                            : 'bg-[var(--surface-subtle)]'
-                      }`}
-                    >
-                      {Number(tencentQuote.change_pct) > 0 ? '+' : ''}
-                      {Number(tencentQuote.change_pct).toFixed(2)}%
-                    </span>
-                  ) : null}
-                  {alertRules.length > 0 ? (
-                    <Tag color="gold">{alertRules.filter((r) => r.enabled).length} 条预警</Tag>
-                  ) : null}
-                  {loading ? <Spin size="small" /> : null}
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <InfoPill>K线 {klines.length} 根</InfoPill>
-                  <InfoPill>{adjust || '不复权'}</InfoPill>
-                  {volumeProfile?.poc ? <InfoPill>POC ¥{volumeProfile.poc.price.toFixed(2)}</InfoPill> : null}
-                  {loadingMore ? <span className="text-xs text-[var(--text-dim)]">加载更早历史…</span> : null}
-                  {!hasMore && klines.length > 0 ? <span className="text-xs text-[var(--text-dim)]">已到最早数据</span> : null}
-                </div>
-              </div>
+              {symbolHeader}
               <TradingChart
                 handleRef={chartRef}
                 klines={klines}
@@ -996,13 +1018,27 @@ export default function DepthContent() {
               />
             </section>
           ) : loading ? (
-            <SurfaceCard title={stockCode ? `${stockName || stockCode} · 加载中` : '深度数据图表'} description="正在加载数据...">
+            <section className="rounded-[var(--radius-panel)] border border-[var(--border-subtle)] bg-[var(--panel)] p-2.5 shadow-[var(--shadow-soft)] sm:p-3">
+              {symbolHeader ?? (
+                <div className="mb-2 flex items-center gap-2">
+                  <span className="text-base font-semibold text-[var(--text-strong)]">深度数据图表</span>
+                  <Spin size="small" />
+                </div>
+              )}
               <div className="ve-skeleton h-[420px]" />
-            </SurfaceCard>
+            </section>
           ) : (
-            <SurfaceCard title="深度数据图表" description="输入股票代码并选择周期后，图表自动加载最大可用数据范围。">
-              <EmptyState title="还没有深度数据" description="点击左侧自选或顶部搜索选择标的，也可以直接输入 6 位股票代码。" />
-            </SurfaceCard>
+            <section className="rounded-[var(--radius-panel)] border border-[var(--border-subtle)] bg-[var(--panel)] p-2.5 shadow-[var(--shadow-soft)] sm:p-3">
+              {symbolHeader}
+              <EmptyState
+                title={stockCode ? '暂无 K 线数据' : '还没有深度数据'}
+                description={
+                  stockCode
+                    ? '当前标的暂无可用 K 线数据，可切换周期或稍后重试。'
+                    : '点击左侧自选或顶部搜索选择标的，也可以直接输入 6 位股票代码。'
+                }
+              />
+            </section>
           )}
 
           {stockCode ? (

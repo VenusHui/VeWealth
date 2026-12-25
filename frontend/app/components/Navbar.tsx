@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { clearAuth, getUser, isAuthenticated } from '../lib/auth'
 import { cx } from './ui-shell'
 import BrandMark from './BrandMark'
@@ -94,6 +94,8 @@ export default function Navbar() {
   const [username, setUsername] = useState<string>('')
   const [isLoggedIn, setIsLoggedIn] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
+  const moreButtonRef = useRef<HTMLButtonElement>(null)
+  const moreDialogRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (isAuthenticated()) {
@@ -112,14 +114,43 @@ export default function Navbar() {
     setMoreOpen(false)
   }, [pathname])
 
+  const closeMore = useCallback(() => {
+    setMoreOpen(false)
+    requestAnimationFrame(() => moreButtonRef.current?.focus())
+  }, [])
+
   useEffect(() => {
     if (!moreOpen) return
+    const dialog = moreDialogRef.current
+    const focusables = dialog
+      ? Array.from(
+          dialog.querySelectorAll<HTMLElement>(
+            'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        )
+      : []
+    focusables[0]?.focus()
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMoreOpen(false)
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        closeMore()
+        return
+      }
+      if (event.key === 'Tab' && focusables.length > 0) {
+        const first = focusables[0]
+        const last = focusables[focusables.length - 1]
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault()
+          last.focus()
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault()
+          first.focus()
+        }
+      }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [moreOpen])
+  }, [moreOpen, closeMore])
 
   const navLinks = useMemo<NavLinkItem[]>(
     () => [
@@ -235,14 +266,15 @@ export default function Navbar() {
             )
           })}
           <button
+            ref={moreButtonRef}
             type="button"
-            onClick={() => setMoreOpen((v) => !v)}
+            onClick={() => (moreOpen ? closeMore() : setMoreOpen(true))}
             className={cx(
               'relative flex flex-1 flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors',
               moreActive || moreOpen ? 'text-[var(--brand-strong)]' : 'text-[var(--text-dim)]',
             )}
             aria-expanded={moreOpen}
-            aria-controls="mobile-more-menu"
+            aria-controls={moreOpen ? 'mobile-more-menu' : undefined}
           >
             {moreActive || moreOpen ? <span className="absolute top-0 h-0.5 w-6 rounded-b bg-[var(--brand)]" aria-hidden="true" /> : null}
             {icons.more}
@@ -257,9 +289,10 @@ export default function Navbar() {
             type="button"
             aria-label="关闭菜单"
             className="absolute inset-0 bg-[var(--overlay)] backdrop-blur-sm"
-            onClick={() => setMoreOpen(false)}
+            onClick={closeMore}
           />
           <div
+            ref={moreDialogRef}
             id="mobile-more-menu"
             role="dialog"
             aria-modal="true"
@@ -279,6 +312,7 @@ export default function Navbar() {
                       <Link
                         key={link.href}
                         href={link.href}
+                        onClick={closeMore}
                         className={cx(
                           'flex items-center gap-2 rounded-[var(--radius-control)] px-3 py-2.5 text-sm font-medium transition-colors',
                           active
@@ -308,7 +342,7 @@ export default function Navbar() {
                 <Link
                   href="/login"
                   className="ve-button-primary w-full"
-                  onClick={() => setMoreOpen(false)}
+                  onClick={closeMore}
                 >
                   登录 / 注册
                 </Link>

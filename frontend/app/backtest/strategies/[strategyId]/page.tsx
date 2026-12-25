@@ -63,7 +63,7 @@ export default function StrategyDetailPage() {
         <EmptyState
           title="请先登录"
           description="登录后即可查看策略详情与源码。"
-          action={<a href="/login" className="ve-button-primary">前往登录</a>}
+          action={<Link href="/login" className="ve-button-primary">前往登录</Link>}
         />
       </AppPage>
     )
