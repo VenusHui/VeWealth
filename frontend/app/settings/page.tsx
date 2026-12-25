@@ -117,17 +117,17 @@ export default function SettingsPage() {
   return (
     <AppPage>
       <PageHeader
-        eyebrow="账号设置"
+        eyebrow="Settings"
         title="用户设置"
         description="绑定微信 OpenID 与设置默认预警阈值，完成价格预警的微信通知闭环。"
       />
 
       {loading ? (
-        <div className="py-24 text-center">
+        <div className="ve-panel py-20 text-center">
           <Spin description="加载用户信息中…" />
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div className="grid w-full max-w-5xl grid-cols-1 gap-3 lg:grid-cols-2">
           {error ? <Alert className="lg:col-span-2" type="error" showIcon message={error} /> : null}
 
           {/* 微信 OpenID 绑定 */}
@@ -138,7 +138,7 @@ export default function SettingsPage() {
             <div className="space-y-5">
               <div>
                 <div className="mb-2 flex items-center gap-2">
-                  <span className="ve-field-label mb-0">当前状态</span>
+                  <span className="ve-kv-label">当前状态</span>
                   {boundOpenid ? (
                     <Tag color="green">已绑定</Tag>
                   ) : (

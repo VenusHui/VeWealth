@@ -21,7 +21,7 @@ export function FunnelCard({
 
   if (!analysis.hasDiagnostics) {
     return (
-      <div className="rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--panel)] px-4 py-3 text-sm text-[var(--text-dim)]">
+      <div className="ve-subpanel text-sm text-[var(--text-dim)]">
         {title}：该记录未包含全市场扫描诊断（仅 strategy_select 全市场扫描提供）
       </div>
     )

@@ -7,6 +7,7 @@ import Link from 'next/link'
 import {
   Alert,
   Button,
+  Drawer,
   Input,
   InputNumber,
   Modal,
@@ -194,6 +195,22 @@ export default function DepthContent() {
   const [searchResults, setSearchResults] = useState<StockSearchResult[]>([])
   const [searchLoading, setSearchLoading] = useState(false)
   const [showSearchResults, setShowSearchResults] = useState(false)
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
+
+  // 视口放大到桌面宽度时自动关闭移动端自选抽屉
+  useEffect(() => {
+    if (!mobileSidebarOpen) return
+    const media = window.matchMedia('(min-width: 1024px)')
+    const handleChange = () => {
+      if (media.matches) setMobileSidebarOpen(false)
+    }
+    if (media.matches) {
+      setMobileSidebarOpen(false)
+      return
+    }
+    media.addEventListener('change', handleChange)
+    return () => media.removeEventListener('change', handleChange)
+  }, [mobileSidebarOpen])
 
   const saveRecentSymbol = useCallback(
     (code: string, name: string) => {
@@ -669,14 +686,136 @@ export default function DepthContent() {
 
   const chartDatasetKey = datasetKey
 
+  const sidebarBody = (
+    <div className="min-h-0 flex-1 overflow-y-auto p-2">
+      {isAuthenticated() ? (
+        <>
+          <div className="mb-1 flex items-center justify-between px-1 py-1">
+            <span className="ve-kv-label">自选 ({watchlist.length})</span>
+            <Link href="/watchlist" className="text-[11px] font-medium text-[var(--brand-strong)] hover:underline">管理</Link>
+          </div>
+          {watchlist.length === 0 ? (
+            <div className="rounded-[var(--radius-control)] border border-dashed border-[var(--border)] px-2 py-3 text-center text-xs text-[var(--text-dim)]">
+              暂无自选股
+            </div>
+          ) : (
+            <div className="space-y-0.5">
+              {watchlist.map((item) => {
+                const q = watchQuotes[item.stock_code]
+                const price = optionalNumber(q?.price ?? item.current_price)
+                const changePct = optionalNumber(q?.change_pct ?? item.change_pct)
+                const active = item.stock_code === stockCode
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      handleSelectSymbol(item.stock_code, item.stock_name || undefined)
+                      setMobileSidebarOpen(false)
+                    }}
+                    className={`flex w-full items-center justify-between rounded-[var(--radius-control)] px-2 py-1.5 text-left transition-colors hover:bg-[var(--surface-hover)] ${active ? 'bg-[var(--brand-soft)]' : ''}`}
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-medium text-[var(--text-strong)]">
+                        {item.stock_name || item.stock_code}
+                      </div>
+                      <div className="font-mono text-[10px] text-[var(--text-dim)]">{item.stock_code}</div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-xs font-semibold tabular-nums text-[var(--text-strong)]">
+                        {price != null ? `¥${price.toFixed(2)}` : '—'}
+                      </div>
+                      {changePct != null ? (
+                        <div className={`text-[10px] tabular-nums ${marketClassByValue(changePct)}`}>
+                          {changePct > 0 ? '+' : ''}{changePct.toFixed(2)}%
+                        </div>
+                      ) : null}
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </>
+      ) : (
+        <div className="rounded-[var(--radius-control)] border border-dashed border-[var(--border)] px-2 py-3 text-center text-xs text-[var(--text-dim)]">
+          登录后同步自选股
+        </div>
+      )}
+
+      {recentSymbols.length > 0 ? (
+        <div className="mt-3">
+          <div className="mb-1 px-1 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--text-dim)]">最近访问</div>
+          <div className="space-y-0.5">
+            {recentSymbols.map((item) => (
+              <button
+                key={item.code}
+                type="button"
+                onClick={() => {
+                  handleSelectSymbol(item.code, item.name)
+                  setMobileSidebarOpen(false)
+                }}
+                className={`flex w-full items-center justify-between rounded-[var(--radius-control)] px-2 py-1.5 text-left transition-colors hover:bg-[var(--surface-hover)] ${item.code === stockCode ? 'bg-[var(--surface-subtle)]' : ''}`}
+              >
+                <span className="truncate text-xs text-[var(--text-muted)]">{item.name || item.code}</span>
+                <span className="font-mono text-[10px] text-[var(--text-dim)]">{item.code}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+
+  const symbolHeader = stockCode ? (
+    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+        <span className="text-base font-semibold tracking-tight text-[var(--text-strong)]">{stockName || stockCode}</span>
+        <span className="font-mono text-[11px] text-[var(--text-dim)]">{stockCode}</span>
+        {tencentQuote?.price != null ? (
+          <span className="text-base font-semibold tabular-nums text-[var(--text-strong)]">
+            ¥{Number(tencentQuote.price).toFixed(2)}
+          </span>
+        ) : null}
+        {tencentQuote?.change_pct != null ? (
+          <span
+            className={`rounded px-1.5 py-0.5 text-xs font-semibold tabular-nums ${marketClassByValue(Number(tencentQuote.change_pct))} ${
+              Number(tencentQuote.change_pct) > 0
+                ? 'bg-[var(--up-soft)]'
+                : Number(tencentQuote.change_pct) < 0
+                  ? 'bg-[var(--down-soft)]'
+                  : 'bg-[var(--surface-subtle)]'
+            }`}
+          >
+            {Number(tencentQuote.change_pct) > 0 ? '+' : ''}
+            {Number(tencentQuote.change_pct).toFixed(2)}%
+          </span>
+        ) : null}
+        {alertRules.length > 0 ? (
+          <Tag color="gold">{alertRules.filter((r) => r.enabled).length} 条预警</Tag>
+        ) : null}
+        {loading ? <Spin size="small" /> : null}
+      </div>
+      {klines.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <InfoPill>K线 {klines.length} 根</InfoPill>
+          <InfoPill>{adjust || '不复权'}</InfoPill>
+          {volumeProfile?.poc ? <InfoPill>POC ¥{volumeProfile.poc.price.toFixed(2)}</InfoPill> : null}
+          {loadingMore ? <span className="text-xs text-[var(--text-dim)]">加载更早历史…</span> : null}
+          {!hasMore && klines.length > 0 ? <span className="text-xs text-[var(--text-dim)]">已到最早数据</span> : null}
+        </div>
+      ) : null}
+    </div>
+  ) : null
+
   return (
     <div className="flex min-h-0 flex-1 gap-2 overflow-hidden p-2 md:gap-3 md:p-3">
       {/* Left sidebar: watchlist + recent */}
       {!layout.sidebarCollapsed ? (
-        <aside className="hidden w-60 shrink-0 flex-col overflow-hidden rounded-[var(--radius-panel)] border border-[var(--border-subtle)] bg-[var(--panel)] shadow-[var(--shadow-soft)] lg:flex">
+        <aside className="hidden w-[264px] shrink-0 flex-col overflow-hidden rounded-[var(--radius-panel)] border border-[var(--border-subtle)] bg-[var(--panel)] shadow-[var(--shadow-soft)] lg:flex">
           <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3 py-2.5">
             <div>
-              <div className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--text-dim)]">Watchlist</div>
+              <div className="ve-kv-label">Watchlist</div>
               <div className="text-sm font-semibold text-[var(--text-strong)]">自选与最近</div>
             </div>
             <Tooltip title="收起侧栏">
@@ -689,98 +828,50 @@ export default function DepthContent() {
               </button>
             </Tooltip>
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto p-2">
-            {isAuthenticated() ? (
-              <>
-                <div className="mb-1 flex items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--text-dim)]">
-                  <span>自选 ({watchlist.length})</span>
-                  <Link href="/watchlist" className="text-[var(--brand)] hover:underline">管理</Link>
-                </div>
-                {watchlist.length === 0 ? (
-                  <div className="rounded-[var(--radius-control)] border border-dashed border-[var(--border)] px-2 py-3 text-center text-xs text-[var(--text-dim)]">
-                    暂无自选股
-                  </div>
-                ) : (
-                  <div className="space-y-0.5">
-                    {watchlist.map((item) => {
-                      const q = watchQuotes[item.stock_code]
-                      const price = optionalNumber(q?.price ?? item.current_price)
-                      const changePct = optionalNumber(q?.change_pct ?? item.change_pct)
-                      const active = item.stock_code === stockCode
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => handleSelectSymbol(item.stock_code, item.stock_name || undefined)}
-                          className={`flex w-full items-center justify-between rounded-[var(--radius-control)] px-2 py-1.5 text-left transition-colors hover:bg-[var(--brand-soft)] ${active ? 'bg-[var(--brand-soft)]' : ''}`}
-                        >
-                          <div className="min-w-0">
-                            <div className="truncate text-xs font-medium text-[var(--text-strong)]">
-                              {item.stock_name || item.stock_code}
-                            </div>
-                            <div className="text-[10px] text-[var(--text-dim)]">{item.stock_code}</div>
-                          </div>
-                          <div className="text-right">
-                            <div className="text-xs font-semibold tabular-nums text-[var(--text-strong)]">
-                              {price != null ? `¥${price.toFixed(2)}` : '—'}
-                            </div>
-                            {changePct != null ? (
-                              <div className={`text-[10px] tabular-nums ${marketClassByValue(changePct)}`}>
-                                {changePct > 0 ? '+' : ''}{changePct.toFixed(2)}%
-                              </div>
-                            ) : null}
-                          </div>
-                        </button>
-                      )
-                    })}
-                  </div>
-                )}
-              </>
-            ) : (
-              <div className="rounded-[var(--radius-control)] border border-dashed border-[var(--border)] px-2 py-3 text-center text-xs text-[var(--text-dim)]">
-                登录后同步自选股
-              </div>
-            )}
-
-            {recentSymbols.length > 0 ? (
-              <div className="mt-3">
-                <div className="mb-1 px-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--text-dim)]">最近访问</div>
-                <div className="space-y-0.5">
-                  {recentSymbols.map((item) => (
-                    <button
-                      key={item.code}
-                      type="button"
-                      onClick={() => handleSelectSymbol(item.code, item.name)}
-                      className={`flex w-full items-center justify-between rounded-[var(--radius-control)] px-2 py-1.5 text-left hover:bg-[var(--surface-subtle)] ${item.code === stockCode ? 'bg-[var(--surface-subtle)]' : ''}`}
-                    >
-                      <span className="truncate text-xs text-[var(--text-muted)]">{item.name || item.code}</span>
-                      <span className="text-[10px] text-[var(--text-dim)]">{item.code}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-          </div>
+          {sidebarBody}
         </aside>
       ) : null}
+
+      <Drawer
+        title={<span className="text-sm font-semibold text-[var(--text-strong)]">自选与最近</span>}
+        placement="left"
+        width={288}
+        open={mobileSidebarOpen}
+        onClose={() => setMobileSidebarOpen(false)}
+        rootClassName="lg:hidden"
+        styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column' } }}
+      >
+        {sidebarBody}
+      </Drawer>
 
       {/* Main workspace */}
       <section className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-hidden">
         {/* Top bar */}
-        <div className="relative rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--panel)] px-3 py-2 shadow-[var(--shadow-soft)]">
+        <div className="relative rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--panel)] px-3 py-2.5 shadow-[var(--shadow-soft)]">
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="ve-button-secondary px-2.5 py-1.5 text-xs lg:hidden"
+              onClick={() => setMobileSidebarOpen(true)}
+              aria-label="打开自选列表"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                <path d="M4 6h16M4 12h16M4 18h16" />
+              </svg>
+              自选
+            </button>
             {layout.sidebarCollapsed ? (
               <Tooltip title="展开侧栏">
                 <button
                   type="button"
-                  className="ve-tab-button px-2 py-1 text-xs"
+                  className="ve-button-secondary hidden px-2 py-1.5 text-xs lg:inline-flex"
                   onClick={() => setLayout((prev) => ({ ...prev, sidebarCollapsed: false }))}
                 >
                   »
                 </button>
               </Tooltip>
             ) : null}
-            <div className="relative min-w-[200px] flex-1 sm:max-w-sm">
+            <div className="relative min-w-0 flex-1 sm:max-w-md">
               <Input
                 id="depth-search-input"
                 value={searchKeyword}
@@ -788,6 +879,12 @@ export default function DepthContent() {
                 onPressEnter={handleUnifiedInput}
                 placeholder={stockCode ? `${stockName || stockCode} (${stockCode})` : '搜索代码/名称  Ctrl+K'}
                 allowClear
+                prefix={
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="7" />
+                    <path d="m20 20-3.5-3.5" />
+                  </svg>
+                }
               />
               {showSearchResults ? (
                 <div className="absolute left-0 right-0 top-full z-40 mt-1 max-h-72 overflow-y-auto rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--panel)] p-1.5 shadow-[var(--shadow)]">
@@ -797,11 +894,11 @@ export default function DepthContent() {
                         key={stock.code}
                         type="button"
                         onClick={() => handleSelectSymbol(stock.code, stock.name)}
-                        className="flex w-full items-center justify-between rounded-[var(--radius-control)] px-2.5 py-2 text-left hover:bg-[var(--brand-soft)]"
+                        className="flex w-full items-center justify-between rounded-[var(--radius-control)] px-2.5 py-2 text-left transition-colors hover:bg-[var(--surface-hover)]"
                       >
                         <div>
                           <span className="text-sm font-medium text-[var(--text-strong)]">{stock.name}</span>
-                          <span className="ml-2 text-xs text-[var(--text-dim)]">{stock.code}</span>
+                          <span className="ml-2 font-mono text-xs text-[var(--text-dim)]">{stock.code}</span>
                         </div>
                         <span className="text-xs tabular-nums text-[var(--text-muted)]">
                           {stock.current_price ? `¥${stock.current_price.toFixed(2)}` : '—'}
@@ -818,21 +915,23 @@ export default function DepthContent() {
               搜索
             </Button>
             {watchlist.length > 0 ? (
-              <Select
-                size="small"
-                className="w-28"
-                value={undefined}
-                placeholder="跳转自选"
-                onChange={(code) => handleSelectSymbol(String(code))}
-                options={watchlist.map((item) => ({
-                  value: item.stock_code,
-                  label: item.stock_name || item.stock_code,
-                }))}
-              />
+              <div className="hidden sm:block">
+                <Select
+                  size="small"
+                  className="w-28"
+                  value={undefined}
+                  placeholder="跳转自选"
+                  onChange={(code) => handleSelectSymbol(String(code))}
+                  options={watchlist.map((item) => ({
+                    value: item.stock_code,
+                    label: item.stock_name || item.stock_code,
+                  }))}
+                />
+              </div>
             ) : null}
-            <div className="ml-auto flex items-center gap-1.5">
+            <div className="ml-auto flex flex-wrap items-center gap-1.5">
               {crosshairPrice != null ? (
-                <span className="rounded bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] tabular-nums text-[var(--text-muted)]">
+                <span className="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
                   十字光标 ¥{crosshairPrice.toFixed(2)}
                 </span>
               ) : null}
@@ -854,7 +953,7 @@ export default function DepthContent() {
               ) : null}
             </div>
           </div>
-          <div className="mt-2">
+          <div className="mt-2.5 border-t border-[var(--border-subtle)] pt-2">
             <DepthToolbar
               period={period}
               onPeriodChange={(nextPeriod) => {
@@ -884,50 +983,15 @@ export default function DepthContent() {
           </div>
         </div>
 
-        {/* Symbol header */}
-        {stockCode ? (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1">
-            <div className="flex items-baseline gap-2">
-              <span className="text-base font-semibold text-[var(--text-strong)]">{stockName || stockCode}</span>
-              <span className="text-xs text-[var(--text-dim)]">{stockCode}</span>
-            </div>
-            {tencentQuote?.price != null ? (
-              <span className="text-sm font-semibold tabular-nums text-[var(--text-strong)]">
-                ¥{Number(tencentQuote.price).toFixed(2)}
-              </span>
-            ) : null}
-            {tencentQuote?.change_pct != null ? (
-              <span className={`text-sm font-medium tabular-nums ${marketClassByValue(Number(tencentQuote.change_pct))}`}>
-                {Number(tencentQuote.change_pct) > 0 ? '+' : ''}
-                {Number(tencentQuote.change_pct).toFixed(2)}%
-              </span>
-            ) : null}
-            {alertRules.length > 0 ? (
-              <Tag color="gold">{alertRules.filter((r) => r.enabled).length} 条预警</Tag>
-            ) : null}
-            {loading ? <Spin size="small" /> : null}
-          </div>
-        ) : null}
-
         {error ? <Alert type="error" showIcon message={error} /> : null}
         {showCYQ && cyqLoading ? <Alert type="info" showIcon message="正在加载筹码数据，K 线图可继续使用" /> : null}
         {showCYQ && cyqError ? <Alert type="warning" showIcon message={cyqError} /> : null}
 
         {/* Scrollable content */}
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-0.5">
           {klines.length > 0 ? (
-            <section className="rounded-[var(--radius-panel)] border border-[var(--border-subtle)] bg-[var(--panel)] p-3 shadow-[var(--shadow-soft)]">
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-semibold text-[var(--text-strong)]">{stockName || stockCode}</span>
-                  {stockName && stockCode && stockName !== stockCode ? <InfoPill>{stockCode}</InfoPill> : null}
-                  <InfoPill>K线 {klines.length} 根</InfoPill>
-                  <InfoPill>{adjust || '不复权'}</InfoPill>
-                  {volumeProfile?.poc ? <InfoPill>POC ¥{volumeProfile.poc.price.toFixed(2)}</InfoPill> : null}
-                </div>
-                {loadingMore ? <span className="text-xs text-[var(--text-dim)]">加载更早历史…</span> : null}
-                {!hasMore && klines.length > 0 ? <span className="text-xs text-[var(--text-dim)]">已到最早数据</span> : null}
-              </div>
+            <section className="rounded-[var(--radius-panel)] border border-[var(--border-subtle)] bg-[var(--panel)] p-2.5 shadow-[var(--shadow-soft)] sm:p-3">
+              {symbolHeader}
               <TradingChart
                 handleRef={chartRef}
                 klines={klines}
@@ -948,23 +1012,37 @@ export default function DepthContent() {
                 loadingMore={loadingMore}
                 onLoadMore={loadMore}
                 alertLevels={alertLevels}
-                className="h-[min(580px,58vh)] w-full"
+                className="h-[min(440px,54vh)] w-full sm:h-[min(580px,58vh)]"
                 onClickPrice={handleChartClickPrice}
                 onCrosshairPrice={setCrosshairPrice}
               />
             </section>
           ) : loading ? (
-            <SurfaceCard title="深度数据图表" description="正在加载数据...">
-              <div className="ve-skeleton h-[420px] rounded-2xl" />
-            </SurfaceCard>
+            <section className="rounded-[var(--radius-panel)] border border-[var(--border-subtle)] bg-[var(--panel)] p-2.5 shadow-[var(--shadow-soft)] sm:p-3">
+              {symbolHeader ?? (
+                <div className="mb-2 flex items-center gap-2">
+                  <span className="text-base font-semibold text-[var(--text-strong)]">深度数据图表</span>
+                  <Spin size="small" />
+                </div>
+              )}
+              <div className="ve-skeleton h-[420px]" />
+            </section>
           ) : (
-            <SurfaceCard title="深度数据图表" description="输入股票代码并选择周期后，图表自动加载最大可用数据范围。">
-              <EmptyState title="还没有深度数据" description="点击左侧自选或顶部搜索选择标的。" />
-            </SurfaceCard>
+            <section className="rounded-[var(--radius-panel)] border border-[var(--border-subtle)] bg-[var(--panel)] p-2.5 shadow-[var(--shadow-soft)] sm:p-3">
+              {symbolHeader}
+              <EmptyState
+                title={stockCode ? '暂无 K 线数据' : '还没有深度数据'}
+                description={
+                  stockCode
+                    ? '当前标的暂无可用 K 线数据，可切换周期或稍后重试。'
+                    : '点击左侧自选或顶部搜索选择标的，也可以直接输入 6 位股票代码。'
+                }
+              />
+            </section>
           )}
 
           {stockCode ? (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-3">
               {summaryCards.map((item) => (
                 <MetricCard key={item.label} {...item} />
               ))}
@@ -976,7 +1054,7 @@ export default function DepthContent() {
           ) : null}
 
           {cyqInfo && showCYQ ? (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
               <MetricCard
                 label="平均成本"
                 value={`¥${cyqInfo.avg_cost.toFixed(2)}`}
@@ -1005,61 +1083,61 @@ export default function DepthContent() {
               title="个股信息"
               description={[tencentQuote ? '腾讯行情' : '', stockInfo?.industry ? `行业: ${stockInfo.industry}` : ''].filter(Boolean).join(' · ')}
             >
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-5">
+              <div className="grid grid-cols-2 gap-x-3 gap-y-3 sm:grid-cols-3 md:grid-cols-5">
                 {tencentQuote ? (
                   <>
                     <div>
-                      <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-[var(--text-dim)]">最新价</div>
-                      <div className="text-lg font-semibold text-[var(--text-strong)]">
+                      <div className="ve-kv-label">最新价</div>
+                      <div className="ve-kv-value text-base font-semibold">
                         ¥{Number(tencentQuote.price ?? 0).toFixed(2)}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-[var(--text-dim)]">涨跌幅</div>
-                      <div className={marketClassByValue(Number(tencentQuote.change_pct ?? 0))}>
+                      <div className="ve-kv-label">涨跌幅</div>
+                      <div className={`ve-kv-value font-semibold ${marketClassByValue(Number(tencentQuote.change_pct ?? 0))}`}>
                         {Number(tencentQuote.change_pct ?? 0) > 0 ? '+' : ''}
                         {Number(tencentQuote.change_pct ?? 0).toFixed(2)}%
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-[var(--text-dim)]">PE (TTM)</div>
-                      <div className="text-sm text-[var(--text-strong)]">{Number(tencentQuote.pe_ttm ?? 0).toFixed(2)}</div>
+                      <div className="ve-kv-label">PE (TTM)</div>
+                      <div className="ve-kv-value">{Number(tencentQuote.pe_ttm ?? 0).toFixed(2)}</div>
                     </div>
                     <div>
-                      <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-[var(--text-dim)]">PB</div>
-                      <div className="text-sm text-[var(--text-strong)]">{Number(tencentQuote.pb ?? 0).toFixed(2)}</div>
+                      <div className="ve-kv-label">PB</div>
+                      <div className="ve-kv-value">{Number(tencentQuote.pb ?? 0).toFixed(2)}</div>
                     </div>
                     <div>
-                      <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-[var(--text-dim)]">涨停 / 跌停</div>
-                      <div className="text-sm">
+                      <div className="ve-kv-label">涨停 / 跌停</div>
+                      <div className="ve-kv-value">
                         <span className="font-medium text-[var(--up)]">{Number(tencentQuote.limit_up ?? 0).toFixed(2)}</span>
                         {' / '}
                         <span className="font-medium text-[var(--down)]">{Number(tencentQuote.limit_down ?? 0).toFixed(2)}</span>
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-[var(--text-dim)]">开盘 / 最高 / 最低</div>
-                      <div className="text-xs text-[var(--text-muted)]">
+                      <div className="ve-kv-label">开盘 / 最高 / 最低</div>
+                      <div className="ve-kv-value text-[var(--text-muted)]">
                         {Number(tencentQuote.open ?? 0).toFixed(2)} / {Number(tencentQuote.high ?? 0).toFixed(2)} / {Number(tencentQuote.low ?? 0).toFixed(2)}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-[var(--text-dim)]">换手率 / 量比</div>
-                      <div className="text-xs text-[var(--text-muted)]">
+                      <div className="ve-kv-label">换手率 / 量比</div>
+                      <div className="ve-kv-value text-[var(--text-muted)]">
                         {Number(tencentQuote.turnover_pct ?? 0).toFixed(2)}% / {Number(tencentQuote.vol_ratio ?? 0).toFixed(2)}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-[var(--text-dim)]">总市值</div>
-                      <div className="text-xs text-[var(--text-strong)]">{Number(tencentQuote.mcap_yi ?? 0).toFixed(0)} 亿</div>
+                      <div className="ve-kv-label">总市值</div>
+                      <div className="ve-kv-value">{Number(tencentQuote.mcap_yi ?? 0).toFixed(0)} 亿</div>
                     </div>
                     <div>
-                      <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-[var(--text-dim)]">流通市值</div>
-                      <div className="text-xs text-[var(--text-strong)]">{Number(tencentQuote.float_mcap_yi ?? 0).toFixed(0)} 亿</div>
+                      <div className="ve-kv-label">流通市值</div>
+                      <div className="ve-kv-value">{Number(tencentQuote.float_mcap_yi ?? 0).toFixed(0)} 亿</div>
                     </div>
                     <div>
-                      <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-[var(--text-dim)]">成交额</div>
-                      <div className="text-xs text-[var(--text-strong)]">{Number(tencentQuote.amount_wan ?? 0).toFixed(0)} 万</div>
+                      <div className="ve-kv-label">成交额</div>
+                      <div className="ve-kv-value">{Number(tencentQuote.amount_wan ?? 0).toFixed(0)} 万</div>
                     </div>
                   </>
                 ) : null}
@@ -1067,20 +1145,20 @@ export default function DepthContent() {
                   <>
                     {stockInfo.industry ? (
                       <div>
-                        <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-[var(--text-dim)]">所属行业</div>
-                        <div className="text-xs text-[var(--text-strong)]">{stockInfo.industry}</div>
+                        <div className="ve-kv-label">所属行业</div>
+                        <div className="ve-kv-value">{stockInfo.industry}</div>
                       </div>
                     ) : null}
                     {stockInfo.list_date ? (
                       <div>
-                        <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-[var(--text-dim)]">上市日期</div>
-                        <div className="text-xs text-[var(--text-muted)]">{stockInfo.list_date}</div>
+                        <div className="ve-kv-label">上市日期</div>
+                        <div className="ve-kv-value text-[var(--text-muted)]">{stockInfo.list_date}</div>
                       </div>
                     ) : null}
                     {stockInfo.total_shares > 0 ? (
                       <div>
-                        <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-[var(--text-dim)]">总股本 / 流通股本</div>
-                        <div className="text-xs text-[var(--text-muted)]">
+                        <div className="ve-kv-label">总股本 / 流通股本</div>
+                        <div className="ve-kv-value text-[var(--text-muted)]">
                           {(stockInfo.total_shares / 100000000).toFixed(2)} 亿 / {(stockInfo.float_shares / 100000000).toFixed(2)} 亿
                         </div>
                       </div>

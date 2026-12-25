@@ -24,7 +24,7 @@ import type { ColumnsType } from 'antd/es/table'
 type SortOrder = 'ascend' | 'descend' | null
 import { getUser, isAuthenticated } from '../lib/auth'
 import { apiDelete, apiGet, apiPost, apiPut, getApiErrorMessage } from '../lib/apiClient'
-import { AppPage, CompactStatCard, EmptyState, SurfaceCard } from '../components/ui-shell'
+import { AppPage, CompactStatCard, EmptyState, PageHeader, SurfaceCard } from '../components/ui-shell'
 import { marketClassByValue } from '../lib/marketColors'
 import { usePersistentState } from '../lib/persistentState'
 import { useQuotes } from '../lib/useQuotes'
@@ -74,7 +74,6 @@ export default function WatchListPage() {
   const [watchlist, setWatchlist] = useState<WatchListItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [showAddForm, setShowAddForm] = useState(false)
   const [stockCode, setStockCode] = useState('')
   const [stockName, setStockName] = useState('')
   const [groupName, setGroupName] = useState('')
@@ -195,7 +194,6 @@ export default function WatchListPage() {
       setGroupName('')
       setAlertEnabled(true)
       setAlertThreshold(userThreshold || 0.7)
-      setShowAddForm(false)
       message.success('添加成功')
       void fetchWatchList()
     } catch (err) {
@@ -362,6 +360,9 @@ export default function WatchListPage() {
           <Link href={`/depth?code=${row.stock_code}`} className="ve-tab-button px-2 py-1 text-xs">
             工作区
           </Link>
+          <Link href={`/alerts?stock=${row.stock_code}`} className="ve-tab-button px-2 py-1 text-xs">
+            设预警
+          </Link>
           <Popconfirm title={`确定要删除 ${row.stock_code} 吗？`} onConfirm={() => handleDelete(row.id)}>
             <Button danger type="link" size="small">
               删除
@@ -390,55 +391,59 @@ export default function WatchListPage() {
 
   return (
     <AppPage>
-      <div className="ve-grid-fixed grid grid-cols-1 gap-4 xl:grid-cols-[360px_1fr]">
+      <PageHeader
+        eyebrow="Watchlist"
+        title="监控台"
+        description="管理自选股分组、GMM 预警阈值与实时信号，点击任意标的进入图表工作区。"
+        actions={<Link href="/depth" className="ve-button-secondary">打开图表工作区</Link>}
+      />
+
+      <div className="ve-grid-fixed grid grid-cols-1 gap-3 lg:grid-cols-[320px_minmax(0,1fr)]">
         {/* Left sidebar */}
-        <div className="ve-scroll-col space-y-4">
+        <div className="ve-scroll-col space-y-3">
           <div className="grid grid-cols-2 gap-2">
             <CompactStatCard label="监控" value={displayWatchlist.length} tone="brand" />
-            <CompactStatCard label="↑涨 ↓跌" value={`${upCount}/${downCount}`} />
+            <CompactStatCard label="↑涨 / ↓跌" value={`${upCount}/${downCount}`} />
             <CompactStatCard label="预警中" value={enabledCount} tone="brand" />
-            <CompactStatCard label="信号" value={`${buySignalCount}/${sellSignalCount}`} />
+            <CompactStatCard label="买入 / 卖出信号" value={`${buySignalCount}/${sellSignalCount}`} />
           </div>
 
           <SurfaceCard title="添加监控" description="输入代码、分组和预警阈值">
-            {showAddForm ? (
-              <div className="space-y-4">
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <label htmlFor="watch-stock-code" className="ve-field-label">股票代码</label>
-                  <Input id="watch-stock-code" value={stockCode} onChange={(e) => setStockCode(e.target.value)} placeholder="如：000001" maxLength={6} />
+                  <Input id="watch-stock-code" value={stockCode} onChange={(e) => setStockCode(e.target.value)} placeholder="000001" maxLength={6} />
                 </div>
                 <div>
-                  <label htmlFor="watch-stock-name" className="ve-field-label">股票名称（可选）</label>
-                  <Input id="watch-stock-name" value={stockName} onChange={(e) => setStockName(e.target.value)} placeholder="如：平安银行" />
-                </div>
-                <div>
-                  <label htmlFor="watch-group-name" className="ve-field-label">分组（可选）</label>
-                  <Input id="watch-group-name" value={groupName} onChange={(e) => setGroupName(e.target.value)} placeholder="如：核心持仓 / 观察池" maxLength={30} />
-                </div>
-                <div>
-                  <label className="ve-field-label">预警阈值</label>
-                  <InputNumber
-                    min={0.1} max={1} step={0.05} precision={2}
-                    value={alertThreshold}
-                    onChange={(v) => setAlertThreshold(Number(v || 0.7))}
-                    style={{ width: '100%' }}
-                  />
-                  <div className="mt-1 text-xs text-[var(--text-dim)]">
-                    卖出≥{(alertThreshold * 100).toFixed(0)}% · 买入≤{((1 - alertThreshold) * 100).toFixed(0)}%
-                  </div>
-                </div>
-                <div>
-                  <label className="ve-field-label">启用预警</label>
-                  <Switch checked={alertEnabled} onChange={setAlertEnabled} />
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Button type="primary" loading={addLoading} onClick={handleAddStock} block>添加</Button>
-                  <Button onClick={() => setShowAddForm(false)} block>取消</Button>
+                  <label htmlFor="watch-stock-name" className="ve-field-label">股票名称</label>
+                  <Input id="watch-stock-name" value={stockName} onChange={(e) => setStockName(e.target.value)} placeholder="可选" />
                 </div>
               </div>
-            ) : (
-              <EmptyState title="添加面板已折叠" description="展开后可输入股票代码、分组并设置预警阈值。" action={<button type="button" className="ve-button-secondary text-xs" onClick={() => setShowAddForm(true)}>展开</button>} />
-            )}
+              <div>
+                <label htmlFor="watch-group-name" className="ve-field-label">分组（可选）</label>
+                <Input id="watch-group-name" value={groupName} onChange={(e) => setGroupName(e.target.value)} placeholder="核心持仓 / 观察池" maxLength={30} />
+              </div>
+              <div>
+                <label className="ve-field-label">预警阈值</label>
+                <InputNumber
+                  min={0.1} max={1} step={0.05} precision={2}
+                  value={alertThreshold}
+                  onChange={(v) => setAlertThreshold(Number(v || 0.7))}
+                  style={{ width: '100%' }}
+                />
+                <div className="mt-1 font-mono text-[10px] text-[var(--text-dim)]">
+                  卖出 ≥ {(alertThreshold * 100).toFixed(0)}% · 买入 ≤ {((1 - alertThreshold) * 100).toFixed(0)}%
+                </div>
+              </div>
+              <div className="flex items-center justify-between rounded-[var(--radius-control)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2">
+                <span className="text-xs text-[var(--text-muted)]">启用预警</span>
+                <Switch checked={alertEnabled} onChange={setAlertEnabled} />
+              </div>
+              <Button type="primary" loading={addLoading} onClick={handleAddStock} block>
+                添加到监控
+              </Button>
+            </div>
           </SurfaceCard>
 
           {error ? <Alert type="error" message={error} /> : null}
@@ -448,6 +453,7 @@ export default function WatchListPage() {
         <div className="ve-scroll-col min-w-0">
           <SurfaceCard
             title="监控列表"
+            description={`显示 ${filteredWatchlist.length} / ${displayWatchlist.length} 只`}
             actions={
               <div className="flex flex-wrap items-center gap-2">
                 <Input.Search
@@ -507,23 +513,23 @@ export default function WatchListPage() {
                   />
                 </div>
 
-                <div className="space-y-3 md:hidden">
+                <div className="space-y-2.5 md:hidden">
                   {filteredWatchlist.map((item) => (
-                    <div key={item.id} className="rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--panel)] p-4">
+                    <div key={item.id} className="ve-list-card">
                       <div className="flex items-center justify-between gap-3">
-                        <div>
-                          <div className="font-semibold text-[var(--text-strong)]">{item.stock_name || item.stock_code}</div>
-                          <div className="text-sm text-[var(--text-dim)]">
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-semibold text-[var(--text-strong)]">{item.stock_name || item.stock_code}</div>
+                          <div className="mt-0.5 flex items-center gap-2 font-mono text-[11px] text-[var(--text-dim)]">
                             {item.stock_code}
-                            {item.group_name ? <Tag className="ml-2">{item.group_name}</Tag> : null}
+                            {item.group_name ? <Tag>{item.group_name}</Tag> : null}
                           </div>
                         </div>
                         <div className="text-right">
                           {item.current_price != null ? (
                             <>
-                              <div className="font-semibold text-[var(--text-strong)]">¥{Number(item.current_price).toFixed(2)}</div>
+                              <div className="text-sm font-semibold tabular-nums text-[var(--text-strong)]">¥{Number(item.current_price).toFixed(2)}</div>
                               {item.change_pct != null && (
-                                <div className={marketClassByValue(item.change_pct)}>
+                                <div className={`text-xs font-medium tabular-nums ${marketClassByValue(item.change_pct)}`}>
                                   {item.change_pct > 0 ? '+' : ''}{Number(item.change_pct).toFixed(2)}%
                                 </div>
                               )}
@@ -533,10 +539,10 @@ export default function WatchListPage() {
                           )}
                         </div>
                       </div>
-                      <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
+                      <div className="mt-3 grid grid-cols-2 gap-2.5 border-t border-[var(--border-subtle)] pt-3 text-xs">
                         <div>
-                          <div className="text-[var(--text-dim)]">GMM 信号</div>
-                          <div className="font-medium text-[var(--text-strong)]">
+                          <div className="ve-kv-label">GMM 信号</div>
+                          <div className="mt-0.5 font-medium text-[var(--text-strong)]">
                             {!item.alert_enabled ? <Tag>关闭</Tag> :
                              item.gmm_signal === 'buy' ? <Tag color="red">买入 {(item.gmm_density != null ? (item.gmm_density * 100).toFixed(0) : '')}%</Tag> :
                              item.gmm_signal === 'sell' ? <Tag color="green">卖出 {(item.gmm_density != null ? (item.gmm_density * 100).toFixed(0) : '')}%</Tag> :
@@ -545,17 +551,18 @@ export default function WatchListPage() {
                           </div>
                         </div>
                         <div>
-                          <div className="text-[var(--text-dim)]">阈值 / 峰值</div>
-                          <div className="font-medium text-[var(--text-strong)]">
+                          <div className="ve-kv-label">阈值 / 峰值</div>
+                          <div className="mt-0.5 font-medium tabular-nums text-[var(--text-strong)]">
                             {item.alert_threshold != null ? `${(Number(item.alert_threshold) * 100).toFixed(0)}%` : '-'}
                             {item.gmm_peak_price != null ? ` / ¥${item.gmm_peak_price.toFixed(2)}` : ''}
                           </div>
                         </div>
                       </div>
-                      <div className="mt-4 flex items-center justify-between">
+                      <div className="mt-3 flex items-center justify-between">
                         <div className="flex items-center gap-2">
                           <Switch size="small" checked={item.alert_enabled} onChange={() => handleToggleAlert(item)} />
                           <Link href={`/depth?code=${item.stock_code}`} className="ve-tab-button px-2 py-1 text-xs">工作区</Link>
+                          <Link href={`/alerts?stock=${item.stock_code}`} className="ve-tab-button px-2 py-1 text-xs">设预警</Link>
                         </div>
                         <Popconfirm title={`确定要删除 ${item.stock_code} 吗？`} onConfirm={() => handleDelete(item.id)}>
                           <Button danger type="link" size="small" className="p-0">删除</Button>
@@ -566,7 +573,19 @@ export default function WatchListPage() {
                 </div>
               </>
             ) : (
-              <EmptyState title="还没有监控股票" description="先添加你关注的标的，再按阈值管理告警和最近触发状态。" action={<button type="button" className="ve-button-primary" onClick={() => setShowAddForm(true)}>添加第一只股票</button>} />
+              <EmptyState
+                title="还没有监控股票"
+                description="先添加你关注的标的，再按阈值管理告警和最近触发状态。"
+                action={
+                  <button
+                    type="button"
+                    className="ve-button-primary"
+                    onClick={() => document.getElementById('watch-stock-code')?.focus()}
+                  >
+                    添加第一只股票
+                  </button>
+                }
+              />
             )}
           </SurfaceCard>
         </div>

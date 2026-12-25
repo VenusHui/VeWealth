@@ -6,6 +6,7 @@ import {
   Collapse,
   Descriptions,
   Empty,
+  Segmented,
   Select,
   Slider,
   Space,
@@ -24,6 +25,9 @@ import {
   ReferenceLine,
 } from 'recharts'
 import { LoadingHint } from './LoadingHint'
+import { SurfaceCard } from '../../components/ui-shell'
+import { StatusTag } from './statusLabels'
+import { HEADLINE_SUMMARY_KEYS, orderedSummaryKeys, summaryMetricMeta } from '../format'
 import { BacktestTable } from './BacktestTable'
 import { FunnelCard } from './FunnelCard'
 import { formatDrawdownPct, formatPct, marketClassByDrawdown, marketClassByValue } from '../../lib/marketColors'
@@ -179,6 +183,30 @@ const holdingColumns: ColumnsType<SnapshotHolding> = [
   },
 ]
 
+function runOptionLabel(run: { id: number; name?: string }): string {
+  const name = (run.name || '').trim()
+  if (!name || name === `Run #${run.id}`) return `#${run.id}`
+  return `#${run.id} ${name}`
+}
+
+function formatSummaryMetric(key: string, value: unknown): { text: string; className: string } {
+  const meta = summaryMetricMeta(key)
+  if (value == null || value === '') return { text: '—', className: 'text-[var(--text-strong)]' }
+  if (meta.kind === 'pct') return { text: formatPct(value), className: marketClassByValue(value) }
+  if (meta.kind === 'drawdown') return { text: formatDrawdownPct(value), className: marketClassByDrawdown(value) }
+  if (meta.kind === 'integer') {
+    const num = Number(value)
+    if (!Number.isFinite(num)) return { text: String(value), className: 'text-[var(--text-strong)]' }
+    return { text: Math.round(num).toLocaleString(), className: 'text-[var(--text-strong)]' }
+  }
+  if (meta.kind === 'number') {
+    const num = Number(value)
+    if (!Number.isFinite(num)) return { text: String(value), className: 'text-[var(--text-strong)]' }
+    return { text: num.toFixed(2), className: 'text-[var(--text-strong)]' }
+  }
+  return { text: String(value), className: 'text-[var(--text-strong)]' }
+}
+
 export function BacktestDetailPanel({
   selectedRunId,
   detailTab,
@@ -208,6 +236,9 @@ export function BacktestDetailPanel({
   onRoundsPageSizeChange,
   detailError,
   onRetryTab,
+  onSelectRun,
+  onBackToRecords,
+  onReuseConfig,
 }: {
   selectedRunId: number | null
   detailTab: DetailTab
@@ -237,6 +268,9 @@ export function BacktestDetailPanel({
   onRoundsPageSizeChange: (size: number) => void
   detailError: Record<DetailTab, string | null>
   onRetryTab: (tab: DetailTab) => void
+  onSelectRun: (runId: number) => void
+  onBackToRecords?: () => void
+  onReuseConfig?: (config: StrategyConfig) => void
 }) {
   const filterSummary = (runStrategyConfig?.filter_summary as Record<string, unknown>) || {}
   const symbols = (runStrategyConfig?.symbols as Record<string, unknown>) || {}
@@ -296,7 +330,7 @@ export function BacktestDetailPanel({
   const compareRunOptions = useMemo(
     () => (allRuns || [])
       .filter((r) => selectedRunId == null || r.id !== selectedRunId)
-      .map((r) => ({ label: `#${r.id} ${r.name}`, value: r.id })),
+      .map((r) => ({ label: runOptionLabel(r), value: r.id })),
     [allRuns, selectedRunId]
   )
 
@@ -310,19 +344,138 @@ export function BacktestDetailPanel({
 
   const currentSnapshot = snapshotItems[safeSnapshotIndex]
 
+  const selectedRun = useMemo(
+    () => (allRuns || []).find((r) => r.id === selectedRunId) || null,
+    [allRuns, selectedRunId],
+  )
+  const summarySource = ((runOverview?.summary || selectedRun?.summary || {}) as Record<string, unknown>)
+  const runName = selectedRun?.name || runOverview?.name || (selectedRunId ? `Run #${selectedRunId}` : '')
+  const runStrategy = selectedRun?.strategy_id || runOverview?.strategy_id || ''
+  const runRange = selectedRun
+    ? `${selectedRun.start_date} ~ ${selectedRun.end_date}`
+    : runOverview
+      ? `${runOverview.start_date} ~ ${runOverview.end_date}`
+      : ''
+  const runStatus = selectedRun?.status || runOverview?.status || ''
+  const runCreatedAt = selectedRun?.created_at || runOverview?.created_at
+
+  const runOptions = useMemo(() => {
+    const list = [...(allRuns || [])]
+    if (selectedRunId != null && !list.some((r) => r.id === selectedRunId)) {
+      list.unshift({
+        id: selectedRunId,
+        name: '',
+        status: '',
+        strategy_id: '',
+        start_date: '',
+        end_date: '',
+        created_at: '',
+      })
+    }
+    return list.map((r) => ({ value: r.id, label: runOptionLabel(r) }))
+  }, [allRuns, selectedRunId])
+
+  const tabOptions = detailTabs.map((tab) => ({
+    label:
+      tab.key === 'trades' && tradesTotal > 0
+        ? `${tab.label} (${tradesTotal})`
+        : tab.key === 'rounds' && roundsTotal > 0
+          ? `${tab.label} (${roundsTotal})`
+          : tab.label,
+    value: tab.key,
+  }))
+
   return (
-    <Card title={`回测详情 ${selectedRunId ? `(Run #${selectedRunId})` : ''}`}>
+    <SurfaceCard
+      title={
+        <span className="flex flex-wrap items-center gap-2">
+          <span>回测详情</span>
+          {selectedRunId ? <span className="ve-info-pill">Run #{selectedRunId}</span> : null}
+        </span>
+      }
+      actions={
+        <div className="flex flex-wrap items-center gap-2">
+          <Select
+            size="small"
+            showSearch
+            optionFilterProp="label"
+            placeholder="切换回测记录"
+            value={selectedRunId ?? undefined}
+            onChange={(value) => onSelectRun(Number(value))}
+            options={runOptions}
+            style={{ width: 220, maxWidth: '100%' }}
+            notFoundContent="暂无回测记录"
+          />
+          {onBackToRecords ? (
+            <Button size="small" onClick={onBackToRecords}>
+              返回记录
+            </Button>
+          ) : null}
+        </div>
+      }
+    >
       {!selectedRunId ? (
-        <Alert type="info" message="请先在「回测记录」中选择一条记录" />
+        <div className="ve-empty-state">
+          <div className="space-y-3 text-center">
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-[var(--text-strong)]">选择一条回测记录查看详情</h3>
+              <p className="text-xs text-[var(--text-muted)]">可从上方下拉框选择，或在「回测记录」中点击任意一行。</p>
+            </div>
+            {allRuns.length > 0 ? (
+              <div className="flex flex-wrap justify-center gap-2">
+                {allRuns.slice(0, 4).map((run) => (
+                  <button
+                    key={run.id}
+                    type="button"
+                    onClick={() => onSelectRun(run.id)}
+                    className="ve-button-secondary px-2.5 py-1.5 text-xs"
+                  >
+                    #{run.id} {run.name}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            {onBackToRecords ? (
+              <button type="button" className="ve-button-primary" onClick={onBackToRecords}>
+                前往回测记录
+              </button>
+            ) : null}
+          </div>
+        </div>
       ) : (
-        <Space direction="vertical" size={16} className="w-full">
-          <Space wrap>
-            {detailTabs.map((tab) => (
-              <Button key={tab.key} type={detailTab === tab.key ? 'primary' : 'default'} onClick={() => onChangeDetailTab(tab.key)}>
-                {tab.label}
-              </Button>
-            ))}
-          </Space>
+        <div className="space-y-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="truncate text-sm font-semibold text-[var(--text-strong)]">{runName}</h3>
+              {runStatus ? <StatusTag status={runStatus} /> : null}
+              {runStrategy ? <span className="ve-info-pill">{runStrategy}</span> : null}
+            </div>
+            <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-[var(--text-dim)]">
+              {runRange ? <span>{runRange}</span> : null}
+              {runCreatedAt ? <span>创建于 {new Date(runCreatedAt).toLocaleString()}</span> : null}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+            {HEADLINE_SUMMARY_KEYS.map((key) => {
+              const meta = summaryMetricMeta(key)
+              const formatted = formatSummaryMetric(key, summarySource[key])
+              return (
+                <div key={key} className="rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2">
+                  <div className="ve-kv-label truncate">{meta.label}</div>
+                  <div className={`mt-0.5 text-base font-semibold tabular-nums ${formatted.className}`}>{formatted.text}</div>
+                </div>
+              )
+            })}
+          </div>
+
+          <div className="sticky top-0 z-10 -mx-1 overflow-x-auto bg-[var(--panel)] px-1 py-1">
+            <Segmented
+              value={detailTab}
+              options={tabOptions}
+              onChange={(value) => onChangeDetailTab(value as DetailTab)}
+            />
+          </div>
 
           {detailTab === 'overview' && (
             detailLoading.overview ? (
@@ -332,33 +485,34 @@ export function BacktestDetailPanel({
             ) : (
               <Space direction="vertical" size={16} className="w-full">
                 <FunnelCard diagnostics={runOverview?.diagnostics} warnings={runOverview?.warnings} />
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                  {Object.entries(runOverview?.summary || {})
-                    .filter(([k]) => !['positions_snapshot', 'final_positions', 'diagnostics', 'mode'].includes(k))
-                    .slice(0, 8)
-                    .map(([k, v]) => {
-                      const isDrawdown = /drawdown/i.test(k)
-                      const isPct = /return|drawdown|rate|ratio/i.test(k)
-                      const pctText = isDrawdown ? formatDrawdownPct(v) : formatPct(v)
-                      const pctClass = isDrawdown ? marketClassByDrawdown(v) : marketClassByValue(v)
+                <div>
+                  <div className="mb-2 text-xs font-semibold text-[var(--text-strong)]">关键指标</div>
+                  <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
+                    {orderedSummaryKeys(runOverview?.summary as Record<string, unknown> | undefined).map((k) => {
+                      const meta = summaryMetricMeta(k)
+                      const formatted = formatSummaryMetric(k, (runOverview?.summary as Record<string, unknown>)?.[k])
                       return (
-                        <Card key={k} size="small">
-                          <div className="text-xs text-[var(--text-dim)]">{k}</div>
-                          <div className={`font-semibold ${isPct ? pctClass : ''}`}>
-                            {isPct ? pctText : String(v)}
+                        <div key={k} className="rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2.5">
+                          <div className="ve-kv-label truncate">{meta.label}</div>
+                          <div className={`mt-0.5 text-base font-semibold tabular-nums ${formatted.className}`}>
+                            {formatted.text}
                           </div>
-                        </Card>
+                        </div>
                       )
                     })}
+                  </div>
                 </div>
-                <div className="h-[360px] border rounded-lg p-2">
+                <div className="ve-chart-box h-[360px]">
                   <ResponsiveContainer width="100%" height="100%">
                     <LineChart data={runOverview?.equity_curve || []} margin={{ top: 10, right: 20, left: 20, bottom: 10 }}>
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis dataKey="datetime" tick={{ fontSize: 11 }} minTickGap={40} />
-                      <YAxis tick={{ fontSize: 11 }} domain={['dataMin', 'dataMax']} />
-                      <Tooltip />
-                      <Line type="monotone" dataKey="equity" stroke="#4f46e5" strokeWidth={2} dot={false} />
+                      <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
+                      <XAxis dataKey="datetime" tick={{ fontSize: 11, fill: 'var(--text-dim)' }} tickLine={false} axisLine={{ stroke: 'var(--border-subtle)' }} minTickGap={40} />
+                      <YAxis tick={{ fontSize: 11, fill: 'var(--text-dim)' }} tickLine={false} axisLine={{ stroke: 'var(--border-subtle)' }} domain={['dataMin', 'dataMax']} />
+                      <Tooltip
+                        contentStyle={{ background: 'var(--panel)', border: '1px solid var(--border)', borderRadius: 8, color: 'var(--text-strong)' }}
+                        labelStyle={{ color: 'var(--text-muted)' }}
+                      />
+                      <Line type="monotone" dataKey="equity" stroke="var(--brand)" strokeWidth={2} dot={false} />
                     </LineChart>
                   </ResponsiveContainer>
                 </div>
@@ -507,17 +661,20 @@ export function BacktestDetailPanel({
                     {runFacts?.benchmark_meta?.source_note ? (
                       <Alert type="warning" message={runFacts.benchmark_meta.source_note} />
                     ) : null}
-                    <div className="h-[300px] border rounded-lg p-2">
+                    <div className="ve-chart-box h-[300px]">
                       <ResponsiveContainer width="100%" height="100%">
                         <LineChart data={comparisonChartData} margin={{ top: 10, right: 20, left: 20, bottom: 10 }}>
-                          <CartesianGrid strokeDasharray="3 3" />
-                          <XAxis dataKey="trade_date" tick={{ fontSize: 11 }} minTickGap={24} />
-                          <YAxis tick={{ fontSize: 11 }} domain={[0.8, 'auto']} />
-                          <Tooltip />
-                          <Line type="monotone" dataKey="main_norm" name="主策略" stroke="#4f46e5" strokeWidth={2} dot={false} />
-                          <Line type="monotone" dataKey="benchmark_norm" name="指数对比" stroke="#f59e0b" strokeWidth={2} dot={false} connectNulls={false} />
-                          <Line type="monotone" dataKey="compare_norm" name="策略对比" stroke="#10b981" strokeWidth={2} dot={false} connectNulls={false} />
-                          {currentTradeDate ? <ReferenceLine x={currentTradeDate} stroke="#ef4444" strokeDasharray="4 4" /> : null}
+                          <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
+                          <XAxis dataKey="trade_date" tick={{ fontSize: 11, fill: 'var(--text-dim)' }} tickLine={false} axisLine={{ stroke: 'var(--border-subtle)' }} minTickGap={24} />
+                          <YAxis tick={{ fontSize: 11, fill: 'var(--text-dim)' }} tickLine={false} axisLine={{ stroke: 'var(--border-subtle)' }} domain={[0.8, 'auto']} />
+                          <Tooltip
+                            contentStyle={{ background: 'var(--panel)', border: '1px solid var(--border)', borderRadius: 8, color: 'var(--text-strong)' }}
+                            labelStyle={{ color: 'var(--text-muted)' }}
+                          />
+                          <Line type="monotone" dataKey="main_norm" name="主策略" stroke="var(--brand)" strokeWidth={2} dot={false} />
+                          <Line type="monotone" dataKey="benchmark_norm" name="指数对比" stroke="var(--warn-text)" strokeWidth={2} dot={false} connectNulls={false} />
+                          <Line type="monotone" dataKey="compare_norm" name="策略对比" stroke="var(--down)" strokeWidth={2} dot={false} connectNulls={false} />
+                          {currentTradeDate ? <ReferenceLine x={currentTradeDate} stroke="var(--up)" strokeDasharray="4 4" /> : null}
                         </LineChart>
                       </ResponsiveContainer>
                     </div>
@@ -605,6 +762,14 @@ export function BacktestDetailPanel({
               <TabErrorAlert message={detailError.strategy} onRetry={() => onRetryTab('strategy')} />
             ) : (
               <Space direction="vertical" size={12} className="w-full">
+                {onReuseConfig && runStrategyConfig ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--brand-line)] bg-[var(--brand-soft)] px-3 py-2">
+                    <span className="text-xs text-[var(--text-strong)]">想调整参数再跑一次？可直接复用本次回测的策略与区间配置。</span>
+                    <Button size="small" type="primary" onClick={() => onReuseConfig(runStrategyConfig)}>
+                      复用此配置新建回测
+                    </Button>
+                  </div>
+                ) : null}
                 <Descriptions title="业务摘要" bordered size="small" column={2}>
                   <Descriptions.Item label="策略ID">{String(runStrategyConfig?.strategy_id || '-')}</Descriptions.Item>
                   <Descriptions.Item label="基准">{String(runStrategyConfig?.benchmark || '-')}</Descriptions.Item>
@@ -639,8 +804,8 @@ export function BacktestDetailPanel({
               </Space>
             )
           )}
-        </Space>
+        </div>
       )}
-    </Card>
+    </SurfaceCard>
   )
 }

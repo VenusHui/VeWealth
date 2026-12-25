@@ -38,7 +38,7 @@ function ToggleButton({
       <button
         type="button"
         onClick={onClick}
-        className="ve-tab-button border border-transparent px-2.5 py-1 text-xs"
+        className="ve-tab-button px-2 py-1 font-mono text-[11px]"
         data-active={active}
         aria-pressed={active}
       >
@@ -68,24 +68,26 @@ export default function DepthToolbar({
 }: DepthToolbarProps) {
   const showVP = showVolumeProfile !== false
   return (
-    <div className="flex flex-wrap items-center gap-2 rounded-[var(--radius-card)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-2">
-      <Segmented
-        size="small"
-        value={period}
-        onChange={(val) => onPeriodChange(val as PeriodKey)}
-        options={PERIOD_KEYS.map((key) => ({ label: PERIOD_LABELS[key], value: key }))}
-      />
-      <Segmented
-        size="small"
-        value={adjust}
-        onChange={(val) => onAdjustChange(String(val))}
-        options={[
-          { label: '前复权', value: 'qfq' },
-          { label: '后复权', value: 'hfq' },
-          { label: '不复权', value: '' },
-        ]}
-      />
-      <span className="mx-1 hidden h-4 w-px bg-[var(--border-subtle)] sm:inline-block" />
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
+      <div className="flex min-w-0 max-w-full items-center gap-2 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <Segmented
+          size="small"
+          value={period}
+          onChange={(val) => onPeriodChange(val as PeriodKey)}
+          options={PERIOD_KEYS.map((key) => ({ label: PERIOD_LABELS[key], value: key }))}
+        />
+        <Segmented
+          size="small"
+          value={adjust}
+          onChange={(val) => onAdjustChange(String(val))}
+          options={[
+            { label: '前复权', value: 'qfq' },
+            { label: '后复权', value: 'hfq' },
+            { label: '不复权', value: '' },
+          ]}
+        />
+      </div>
+      <span className="hidden h-4 w-px bg-[var(--border-subtle)] sm:inline-block" aria-hidden="true" />
       <div className="flex flex-wrap items-center gap-0.5">
         <ToggleButton active={showMA} label="MA" hint="移动平均线（M）" onClick={onShowMAToggle} />
         <ToggleButton active={showVWAP} label="VWAP" hint="成交量加权均价（V）" onClick={onShowVWAPToggle} />
@@ -101,7 +103,7 @@ export default function DepthToolbar({
         <ToggleButton active={showCYQ} label="CYQ" hint="筹码分布副窗格（C）" onClick={onShowCYQToggle} />
       </div>
       {showGMM && onGmmThresholdChange ? (
-        <label className="ml-auto flex items-center gap-1 text-[11px] text-[var(--text-dim)]">
+        <label className="ml-auto flex items-center gap-1.5 text-[11px] text-[var(--text-dim)]">
           密度阈值
           <InputNumber
             size="small"
